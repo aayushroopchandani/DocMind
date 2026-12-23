@@ -1227,8 +1227,10 @@ npm install
 | `CLOUDINARY_API_SECRET` | Cloudinary API secret | Yes |
 | `OPENAI_API_KEY` | Embeddings (`text-embedding-3-small`) | Yes |
 | `OPENROUTER_API_KEY` | LLM access via OpenRouter | Yes |
-| `MAIN_LLM_MODEL` | Main model for PDF chat, topic quizzes, summaries and the analysis planner (default `google/gemini-3.5-flash-lite`) | No |
+| `MAIN_LLM_MODEL` | Main model for PDF chat, topic quizzes, summaries and the analysis agent (default `google/gemini-3.5-flash-lite`) | No |
 | `SUMMARY_MODEL` / `DATA_ANALYSIS_PLANNER_MODEL` | Separate model for summaries or the analysis planner (default: `MAIN_LLM_MODEL`) | No |
+| `DATA_ANALYSIS_REQUIREMENTS_MODEL` / `DATA_ANALYSIS_AMBIGUITY_MODEL` | Separate model for the steps that work out what a question means (default: `MAIN_LLM_MODEL`) | No |
+| `ANALYSIS_AI_BUSY_WAIT_SECONDS` | How long an analysis step keeps trying when the AI service is busy (default `20`) | No |
 | `QDRANT_COLLECTION_NAME` | Chunk vector collection | Yes |
 | `QDRANT_COLLECTION_NAME_NODES` | Node vector collection | Yes |
 | `QDRANT_PATH` | Embedded Qdrant storage path (or use URL/HOST) | No* |

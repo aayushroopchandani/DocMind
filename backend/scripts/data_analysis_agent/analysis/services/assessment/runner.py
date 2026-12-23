@@ -15,6 +15,7 @@ from ...models import (
     IssueStage,
     RetrievalResult,
     SemanticRole,
+    ai_service_issues,
 )
 from ...models.assessment import (
     AMBIGUITY_PROMPT_VERSION,
@@ -817,9 +818,10 @@ class EvidenceAssessmentRunner:
         if ask_about_ambiguities:
             try:
                 resolutions = await self._resolver.resolve(matched.ambiguities)
-            except Exception:
+            except Exception as error:
                 logger.exception("Evidence ambiguity resolution failed")
                 resolution_failed = True
+                warnings.extend(ai_service_issues(error, IssueStage.ASSESSMENT))
                 warnings.append(
                     AnalysisIssue(
                         code=IssueCode.AMBIGUITY_RESOLUTION_FAILED,

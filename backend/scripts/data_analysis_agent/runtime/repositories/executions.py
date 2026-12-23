@@ -234,18 +234,13 @@ class MongoExecutionRepository:
         worker_id: str,
         fencing_token: int,
     ) -> AnalysisExecution:
-        if execution.fencing_token > fencing_token:
-            raise ExecutionFencedError(
-                "a newer attempt already owns this execution"
-            )
         return await self._mutate(
             execution,
-            {
-                "status": ExecutionStatus.RUNNING.value,
-                "worker_id": worker_id,
-                "fencing_token": fencing_token,
-                "started_at": execution.started_at or utc_now(),
-            },
+            _new_attempt(
+                execution,
+                worker_id=worker_id,
+                fencing_token=fencing_token,
+            ),
         )
 
     async def record_stage(
@@ -435,17 +430,13 @@ class InMemoryExecutionRepository:
         worker_id: str,
         fencing_token: int,
     ) -> AnalysisExecution:
-        current = self._current(execution)
-        if current.fencing_token > fencing_token:
-            raise ExecutionFencedError(
-                "a newer attempt already owns this execution"
-            )
         return self._apply(
             execution,
-            status=ExecutionStatus.RUNNING,
-            worker_id=worker_id,
-            fencing_token=fencing_token,
-            started_at=current.started_at or utc_now(),
+            **_new_attempt(
+                self._current(execution),
+                worker_id=worker_id,
+                fencing_token=fencing_token,
+            ),
         )
 
     async def record_stage(
@@ -544,6 +535,33 @@ class InMemoryExecutionRepository:
         )
         self._by_id[updated.execution_id] = updated
         return updated
+
+
+def _new_attempt(
+    execution: AnalysisExecution,
+    *,
+    worker_id: str,
+    fencing_token: int,
+) -> dict[str, Any]:
+    """Return what changes when a calculation starts, or starts again.
+
+    An attempt that finished no longer owns the record. Its number says nothing about
+    the next question either, because every run counts its attempts from one.
+    """
+
+    finished = execution.is_terminal
+    if not finished and execution.fencing_token > fencing_token:
+        raise ExecutionFencedError("a newer attempt already owns this execution")
+    started_at = None if finished else execution.started_at
+    return {
+        "status": ExecutionStatus.RUNNING,
+        "worker_id": worker_id,
+        "fencing_token": fencing_token,
+        "started_at": started_at or utc_now(),
+        "finished_at": None,
+        "failure_code": None,
+        "failure_message": None,
+    }
 
 
 def completed_stage(

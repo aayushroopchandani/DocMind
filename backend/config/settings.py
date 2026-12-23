@@ -53,9 +53,10 @@ class Settings:
     internal_api_secret: str = os.getenv("INTERNAL_API_SECRET", "")
 
     # Main AI model, called through OpenRouter. PDF chat answers and topic
-    # quizzes use it directly. PDF summaries and the data-analysis planner use
-    # it unless SUMMARY_MODEL or DATA_ANALYSIS_PLANNER_MODEL says otherwise.
-    # Providers retire models, so this is the only place that names the default.
+    # quizzes use it directly. PDF summaries and the data-analysis agent use it
+    # unless SUMMARY_MODEL or one of the DATA_ANALYSIS_..._MODEL settings says
+    # otherwise. Providers retire models, so this is the only place that names
+    # the default.
     main_llm_model: str = os.getenv(
         "MAIN_LLM_MODEL",
         "google/gemini-3.5-flash-lite",
@@ -193,6 +194,10 @@ class Settings:
     )
     analysis_worker_concurrency: int = int(
         os.getenv("ANALYSIS_WORKER_CONCURRENCY", "2")
+    )
+    # How long the agent keeps trying when the AI service says that it is busy.
+    analysis_ai_busy_wait_seconds: float = float(
+        os.getenv("ANALYSIS_AI_BUSY_WAIT_SECONDS", "20")
     )
     analysis_worker_poll_seconds: float = float(
         os.getenv("ANALYSIS_WORKER_POLL_SECONDS", "0.75")

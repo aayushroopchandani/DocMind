@@ -4,6 +4,12 @@ from enum import Enum
 
 from pydantic import BaseModel, ConfigDict
 
+from scripts.data_analysis_agent.ai_service import (
+    AI_SERVICE_BUSY,
+    AI_SERVICE_REFUSED,
+    AIServiceError,
+)
+
 
 class IssueSeverity(str, Enum):
     WARNING = "warning"
@@ -55,9 +61,11 @@ class IssueCode(str, Enum):
     DATASET_PREPARATION_FAILED = "dataset_preparation_failed"
     PREPARATION_VERSION_MISMATCH = "preparation_version_mismatch"
     PREPARATION_VALIDATION_FAILED = "preparation_validation_failed"
-    # The page shows these two to the user, so keep their messages plain.
+    # The page shows these to the user, so keep their messages plain.
     IDENTICAL_ROWS = "identical_rows"
     SHEET_TABLE_LEFT_OUT = "sheet_table_left_out"
+    AI_SERVICE_BUSY = AI_SERVICE_BUSY
+    AI_SERVICE_REFUSED = AI_SERVICE_REFUSED
 
 
 class AnalysisIssue(BaseModel):
@@ -73,3 +81,24 @@ class AnalysisIssue(BaseModel):
     document_id: str | None = None
 
     model_config = ConfigDict(frozen=True, extra="forbid")
+
+
+def ai_service_issues(
+    error: BaseException | None,
+    stage: IssueStage,
+) -> tuple[AnalysisIssue, ...]:
+    """Return what to tell the user if the AI service caused this error."""
+
+    while error is not None and not isinstance(error, AIServiceError):
+        error = error.__cause__
+    if error is None:
+        return ()
+    return (
+        AnalysisIssue(
+            code=error.code,
+            severity=IssueSeverity.WARNING,
+            stage=stage,
+            message=str(error),
+            retryable=error.retryable,
+        ),
+    )

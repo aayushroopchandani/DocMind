@@ -176,7 +176,6 @@ check("resultColumnCount", final.resultColumnCount, 4);
 check("resultByteCount", final.resultByteCount, 4308);
 check("contentHash", final.contentHash, "6d0a13f5".padEnd(64, "0"));
 check("cacheHit", final.cacheHit, false);
-check("failure", final.failure, null);
 check("lastStep kind", final.lastStep?.kind, "sort_rows");
 
 /* Plain-language lines, in order. */
@@ -221,15 +220,15 @@ if (replayed.stepsCompleted !== 3) {
   failures.push(`replaying the stream counted ${replayed.stepsCompleted} steps instead of 3`);
 }
 
-/* A failure is carried with its typed code. */
+/* A failure stops the progress. The reason comes from the saved run. */
 checks += 1;
 const failed = foldExecutionEvent(IDLE_EXECUTION_PROGRESS, {
   ...STREAM[0],
   event_type: "run_failed",
   payload: { code: "input_unavailable", message: "dataset version is gone", retryable: false },
 });
-if (failed.stage !== "failed" || failed.failure?.code !== "input_unavailable") {
-  failures.push(`a failure event did not carry its code: ${JSON.stringify(failed.failure)}`);
+if (failed.stage !== "failed") {
+  failures.push(`a failure event left the stage at ${JSON.stringify(failed.stage)}`);
 }
 
 /* An unknown operation kind still says something useful. */

@@ -17,6 +17,8 @@ from scripts.data_analysis_agent.runtime.models.events import (
 )
 from scripts.data_analysis_agent.runtime.models.runs import (
     AnalysisRun,
+    AnalysisRunOutcome,
+    AnalysisRunPhase,
     AnalysisRunStatus,
 )
 
@@ -141,6 +143,7 @@ class AnalysisRunStore(Protocol):
         *,
         current_time: datetime,
         limit: int = 100,
+        include_queued: bool = False,
     ) -> tuple[AnalysisRun, ...]: ...
 
     async def list_abandoned_cancellations(
@@ -745,10 +748,22 @@ class MongoAnalysisRunStore:
         *,
         current_time: datetime,
         limit: int = 100,
+        include_queued: bool = False,
     ) -> tuple[AnalysisRun, ...]:
+        """List the runs a worker may pick up, oldest first.
+
+        `include_queued` adds the runs whose plan is ready or approved and only has
+        to be calculated. Only a worker with an engine can do that.
+        """
+
         if not 1 <= limit <= 500:
             raise ValueError("limit must be between 1 and 500")
         current_time = _as_utc(current_time)
+        queued = {
+            "status": AnalysisRunStatus.WAITING.value,
+            "phase": AnalysisRunPhase.EXECUTION.value,
+            "outcome": AnalysisRunOutcome.QUEUED_FOR_EXECUTION.value,
+        }
         query = {
             "cancellation_requested": False,
             "pause_requested": {"$ne": True},
@@ -773,6 +788,7 @@ class MongoAnalysisRunStore:
                                 {"lease_expires_at": {"$lte": current_time}},
                             ],
                         },
+                        *((queued,) if include_queued else ()),
                     ]
                 },
             ],

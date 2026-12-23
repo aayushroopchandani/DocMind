@@ -28,6 +28,7 @@ from ...models import (
     TextExtractionResponse,
     TEXT_EVIDENCE_EXTRACTOR_VERSION,
     TEXT_EVIDENCE_PROMPT_VERSION,
+    ai_service_issues,
 )
 from ...repositories import (
     DerivedDatasetRepository,
@@ -441,8 +442,9 @@ class TextEvidenceCompletionService:
 
         try:
             response, _attempt_count = await self._extractor.extract(task)
-        except Exception:
+        except Exception as error:
             logger.exception("Structured text evidence extraction failed")
+            warnings.extend(ai_service_issues(error, IssueStage.COMPLETION))
             warnings.append(
                 AnalysisIssue(
                     code=IssueCode.TEXT_EXTRACTION_FAILED,

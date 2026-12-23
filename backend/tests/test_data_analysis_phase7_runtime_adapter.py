@@ -5,11 +5,13 @@ from collections.abc import Mapping
 from typing import Any
 from uuid import uuid4
 
+from scripts.data_analysis_agent.ai_service import AIServiceError
 from scripts.data_analysis_agent.analysis.models import (
     AnalysisIssue,
     AnalysisOperation,
     AnalysisRequirements,
     AssessmentDiagnostics,
+    CoverageStatus,
     DatasetProfiles,
     EvidenceAssessment,
     EvidencePackage,
@@ -20,10 +22,13 @@ from scripts.data_analysis_agent.analysis.models import (
     NormalizationResult,
     NormalizedDatasetReference,
     ReadinessDecision,
+    RequirementCoverage,
     RequirementItem,
+    RequirementKind,
     RequirementsDiagnostics,
     RetrievalResult,
     RetrievalSignals,
+    ai_service_issues,
 )
 from scripts.data_analysis_agent.analysis.state import AnalysisPhase
 from scripts.data_analysis_agent.runtime.integration import (
@@ -204,6 +209,7 @@ def _requirements() -> AnalysisRequirements:
 def _assessment(decision: ReadinessDecision) -> EvidenceAssessment:
     return EvidenceAssessment.model_construct(
         decision=decision,
+        coverage=(),
         required_count=1,
         supported_count=1 if decision == ReadinessDecision.READY else 0,
         partial_count=0,
@@ -403,6 +409,104 @@ class Phase7RuntimeAdapterTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(result.outcome, expected)
                 self.assertEqual(result.final_dataset_ids, ())
 
+    async def test_the_user_hears_what_could_not_be_found(self) -> None:
+        """P17 in docs/known-problems.md: the page only said that it was waiting."""
+
+        def requirement(name: str, *, required: bool = True) -> RequirementItem:
+            return RequirementItem(
+                requirement_id=f"req_{name.casefold()}",
+                kind=RequirementKind.METRIC,
+                name=name,
+                required=required,
+            )
+
+        def coverage(name: str, status: CoverageStatus) -> RequirementCoverage:
+            return RequirementCoverage(
+                requirement_id=f"req_{name.casefold()}",
+                status=status,
+                confidence=0.5,
+                reason="Made up for this test.",
+            )
+
+        requirements = AnalysisRequirements(
+            model="test-model",
+            operation=AnalysisOperation.LOOKUP,
+            selected_document_ids=("document-1",),
+            requirements=(
+                requirement("Revenue"),
+                requirement("Region"),
+                requirement("Target"),
+                requirement("Notes", required=False),
+            ),
+        )
+        assessment = _assessment(ReadinessDecision.UNANSWERABLE).model_copy(
+            update={
+                "coverage": (
+                    coverage("Revenue", CoverageStatus.MISSING),
+                    coverage("Region", CoverageStatus.SUPPORTED),
+                    coverage("Target", CoverageStatus.AMBIGUOUS),
+                    coverage("Notes", CoverageStatus.MISSING),
+                )
+            }
+        )
+        graph = _FakeGraph(
+            (
+                {
+                    "phase": AnalysisPhase.COMPLETED,
+                    "analysis_requirements": requirements,
+                    "evidence_assessment": assessment,
+                    "warnings": [],
+                    "errors": [],
+                },
+            )
+        )
+
+        result = await Phase7AnalysisAdapter(graph).execute(run=_run())
+
+        self.assertEqual(result.outcome, AnalysisRunOutcome.UNANSWERABLE)
+        self.assertEqual(
+            [(note.code, note.message) for note in result.warnings],
+            [
+                (
+                    "needs_more_detail",
+                    "I couldn't match this to your data for certain: Revenue, Target. "
+                    "Use the names from the document or sheet, or ask about something "
+                    "else in it.",
+                )
+            ],
+        )
+
+    async def test_a_busy_ai_service_is_not_blamed_on_the_question(self) -> None:
+        """P11: without the AI's reply, what the question needs was only a guess."""
+
+        for decision in (
+            ReadinessDecision.NEEDS_CLARIFICATION,
+            ReadinessDecision.UNANSWERABLE,
+        ):
+            with self.subTest(decision=decision):
+                graph = _FakeGraph(
+                    (
+                        {
+                            "phase": AnalysisPhase.ASSESSED,
+                            "evidence_assessment": _assessment(decision),
+                            "warnings": list(
+                                ai_service_issues(
+                                    AIServiceError(429),
+                                    IssueStage.REQUIREMENTS,
+                                )
+                            ),
+                            "errors": [],
+                        },
+                    )
+                )
+
+                result = await Phase7AnalysisAdapter(graph).execute(run=_run())
+
+                self.assertEqual(result.outcome, AnalysisRunOutcome.FAILED)
+                (error,) = result.errors
+                self.assertEqual(error.code, "ai_service_busy")
+                self.assertTrue(error.retryable)
+
     async def test_failed_graph_state_preserves_issue_summary(self) -> None:
         graph = _FakeGraph(
             (
@@ -427,6 +531,26 @@ class Phase7RuntimeAdapterTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.outcome, AnalysisRunOutcome.FAILED)
         self.assertEqual(result.errors[0].code, "retrieval_failed")
         self.assertTrue(result.errors[0].retryable)
+        # The user reads this on the page.
+        self.assertEqual(
+            result.errors[0].message,
+            "Something went wrong while reading your data.",
+        )
+
+    async def test_the_user_hears_that_there_is_no_answer(self) -> None:
+        """P17: this was "The pipeline stopped without a supported decision"."""
+
+        graph = _FakeGraph(
+            ({"phase": AnalysisPhase.COMPLETED, "warnings": [], "errors": []},)
+        )
+
+        result = await Phase7AnalysisAdapter(graph).execute(run=_run())
+
+        self.assertEqual(result.outcome, AnalysisRunOutcome.FAILED)
+        self.assertEqual(
+            [error.message for error in result.errors],
+            ["I couldn't find an answer to this in your document or sheet."],
+        )
 
     async def test_unexpected_graph_exception_becomes_retryable_failure(self) -> None:
         graph = _FakeGraph((), error=RuntimeError("provider secret"))

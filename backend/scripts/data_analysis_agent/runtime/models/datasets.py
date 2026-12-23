@@ -97,6 +97,10 @@ class SpreadsheetRangeLocator(BaseModel):
     snapshot_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
     hidden_rows_excluded: int = Field(default=0, ge=0)
     hidden_columns_excluded: int = Field(default=0, ge=0)
+    # Rows such as "Total", which would count everything twice.
+    total_rows_excluded: int = Field(default=0, ge=0)
+    # Rows below an empty row that may belong to the table above them.
+    may_belong_above: bool = False
 
     model_config = ConfigDict(
         extra="forbid",

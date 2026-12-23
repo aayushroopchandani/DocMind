@@ -84,6 +84,12 @@ def execution_key(
     )
 
 
+def execution_key_for_run(key: str, run_id: str) -> str:
+    """Return a key that no other run shares."""
+
+    return _sha256({"execution_key": key, "run_id": run_id})
+
+
 def _sha256(payload: object) -> str:
     encoded = json.dumps(
         payload,
@@ -99,5 +105,6 @@ __all__ = [
     "EXECUTION_KEY_VERSION",
     "dataset_content_signature",
     "execution_key",
+    "execution_key_for_run",
     "native_recipe_hash",
 ]

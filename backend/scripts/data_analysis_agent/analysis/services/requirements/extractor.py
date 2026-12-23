@@ -10,6 +10,8 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_openai import ChatOpenAI
 from pydantic import ValidationError
 
+from config.settings import settings
+from scripts.data_analysis_agent.ai_service import ask_model
 from scripts.data_analysis_agent.runtime.observability import measure_llm_call
 
 from ...models.requirements import (
@@ -83,7 +85,7 @@ class AsyncRequirementsGenerator(Protocol):
 def requirements_model_name() -> str:
     return os.getenv(
         "DATA_ANALYSIS_REQUIREMENTS_MODEL",
-        "google/gemini-2.5-flash-lite",
+        settings.main_llm_model,
     )
 
 
@@ -150,7 +152,7 @@ class RequirementsExtractor:
                     model=self.model,
                     prompt_version=REQUIREMENTS_PROMPT_VERSION,
                 ):
-                    response = await generator.ainvoke(messages)
+                    response = await ask_model(lambda: generator.ainvoke(messages))
                 parsed = (
                     response
                     if isinstance(response, RequirementsExtraction)

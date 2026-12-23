@@ -80,10 +80,19 @@ function parseA1(value: string) {
   };
 }
 
+function formatA1(range: ReturnType<typeof parseA1>): string {
+  return `${columnLabel(range.startColumn)}${range.startRow}:${columnLabel(range.endColumn)}${range.endRow}`;
+}
+
 function unionA1(left: string, right: string): string {
   const a = parseA1(left);
   const b = parseA1(right);
-  return `${columnLabel(Math.min(a.startColumn, b.startColumn))}${Math.min(a.startRow, b.startRow)}:${columnLabel(Math.max(a.endColumn, b.endColumn))}${Math.max(a.endRow, b.endRow)}`;
+  return formatA1({
+    startColumn: Math.min(a.startColumn, b.startColumn),
+    startRow: Math.min(a.startRow, b.startRow),
+    endColumn: Math.max(a.endColumn, b.endColumn),
+    endRow: Math.max(a.endRow, b.endRow),
+  });
 }
 
 function primitive(value: unknown): string | number | boolean | null {
@@ -165,18 +174,14 @@ async function snapshotHash(snapshot: WorkbookRangeSnapshot): Promise<string> {
   return [...new Uint8Array(digest)].map((value) => value.toString(16).padStart(2, "0")).join("");
 }
 
-export async function captureWorkbookContext(args: {
-  preferredRange: string | null;
-  revision: number;
-}): Promise<CapturedWorkbookContext> {
-  const workbook = getUniverBridge().api?.getActiveWorkbook();
-  const worksheet = workbook?.getActiveSheet();
-  if (!workbook || !worksheet) throw new Error("The active workbook is not ready.");
+function openWorksheet() {
+  return getUniverBridge().api?.getActiveWorkbook()?.getActiveSheet();
+}
 
-  const dataRange = normalizeA1(worksheet.getDataRange().getA1Notation());
-  const selectedRange = args.preferredRange ? normalizeA1(args.preferredRange) : null;
-  const usedRange = selectedRange ? unionA1(dataRange, selectedRange) : dataRange;
-  const snapshotRange = selectedRange ?? usedRange;
+function readCells(
+  worksheet: NonNullable<ReturnType<typeof openWorksheet>>,
+  snapshotRange: string,
+): WorkbookRangeSnapshot {
   const range = worksheet.getRange(snapshotRange);
   const rawValues = range.getRawValues();
   const rawFormulas = range.getFormulas();
@@ -200,7 +205,7 @@ export async function captureWorkbookContext(args: {
     }),
   );
   const header = detectHeader(values);
-  const snapshot: WorkbookRangeSnapshot = {
+  return {
     range_a1: snapshotRange,
     values,
     formulas,
@@ -216,9 +221,35 @@ export async function captureWorkbookContext(args: {
     hidden_rows: [],
     hidden_columns: [],
   };
+}
+
+/** The first rows of the open sheet, or null if no sheet is open. */
+export function readFirstRows(count: number): WorkbookRangeSnapshot | null {
+  const worksheet = openWorksheet();
+  if (!worksheet) return null;
+  const used = parseA1(worksheet.getDataRange().getA1Notation());
+  const endRow = Math.min(used.endRow, used.startRow + count - 1);
+  return readCells(worksheet, formatA1({ ...used, endRow }));
+}
+
+export async function captureWorkbookContext(args: {
+  preferredRange: string | null;
+  revision: number;
+}): Promise<CapturedWorkbookContext> {
+  const workbook = getUniverBridge().api?.getActiveWorkbook();
+  const worksheet = openWorksheet();
+  if (!workbook || !worksheet) throw new Error("The active workbook is not ready.");
+
+  const dataRange = normalizeA1(worksheet.getDataRange().getA1Notation());
+  const selectedRange = args.preferredRange ? normalizeA1(args.preferredRange) : null;
+  const usedRange = selectedRange ? unionA1(dataRange, selectedRange) : dataRange;
+  const snapshotRange = selectedRange ?? usedRange;
+  const snapshot = readCells(worksheet, snapshotRange);
   const hash = await snapshotHash(snapshot);
   const encodedBytes = new TextEncoder().encode(JSON.stringify(snapshot)).byteLength;
-  const inline = rowCount * columnCount <= INLINE_CELL_LIMIT && encodedBytes <= INLINE_BYTE_LIMIT;
+  const inline =
+    snapshot.row_count * snapshot.column_count <= INLINE_CELL_LIMIT &&
+    encodedBytes <= INLINE_BYTE_LIMIT;
   return {
     snapshot,
     inline,

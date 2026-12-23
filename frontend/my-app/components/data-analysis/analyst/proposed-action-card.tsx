@@ -1,10 +1,12 @@
 "use client";
 
+import { useState } from "react";
 import { Check, ListChecks, ShieldAlert, X } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
 import type { AnalysisPlan, AnalysisRun } from "@/lib/data-analysis/analysis-types";
+import { isWorking, runStatusLabel } from "@/lib/data-analysis/run-status";
 
 interface Props {
   run: AnalysisRun | null;
@@ -18,12 +20,26 @@ function operationLabel(value: string): string {
 }
 
 export function ProposedActionCard({ run, plan, onApprove, onReject }: Props) {
+  const [deciding, setDeciding] = useState(false);
+
+  // A second click would be refused, because the first one already decided.
+  const decide = async (action: () => Promise<void>) => {
+    setDeciding(true);
+    try {
+      await action();
+    } finally {
+      setDeciding(false);
+    }
+  };
+
   if (!plan) {
+    // The status card already says how a run without a plan ended.
+    if (run && !isWorking(run)) return null;
     return (
       <div className="rounded-lg border border-dashed border-border/80 p-3">
         <p className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
           <ListChecks className="size-3.5" />
-          {run ? operationLabel(run.phase) : "Proposed actions"}
+          {run ? runStatusLabel(run) : "Proposed actions"}
         </p>
         <p className="mt-1 text-xs leading-relaxed text-muted-foreground/70">
           {run
@@ -99,10 +115,19 @@ export function ProposedActionCard({ run, plan, onApprove, onReject }: Props) {
 
       {pending ? (
         <div className="mt-3 flex items-center gap-1.5">
-          <Button size="xs" onClick={() => void onApprove()}>
+          <Button
+            size="xs"
+            disabled={deciding}
+            onClick={() => void decide(onApprove)}
+          >
             <Check data-icon="inline-start" /> Approve plan
           </Button>
-          <Button size="xs" variant="ghost" onClick={() => void onReject()}>
+          <Button
+            size="xs"
+            variant="ghost"
+            disabled={deciding}
+            onClick={() => void decide(onReject)}
+          >
             <X data-icon="inline-start" /> Reject
           </Button>
         </div>

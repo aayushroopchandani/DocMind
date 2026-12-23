@@ -64,9 +64,9 @@ class ExecutionReadService:
     ) -> AnalysisExecution:
         """Return the execution this run currently holds.
 
-        `execution_id` is the run's own pointer when it has one. It is a hint,
-        not an authority: a pointer that resolves to another run's execution is
-        discarded rather than trusted.
+        `execution_id` is what the run itself points to, never something that a
+        client sent. It can belong to an earlier run of the same user: a
+        calculation that was done before is reused, not repeated.
         """
 
         if execution_id:
@@ -74,7 +74,7 @@ class ExecutionReadService:
                 user_id=user_id,
                 execution_id=execution_id,
             )
-            if execution is not None and execution.run_id == run_id:
+            if execution is not None:
                 return execution
 
         execution = await self._repository.get_for_run(

@@ -80,12 +80,6 @@ export type ExecutionStage =
   | "completed"
   | "failed";
 
-export interface ExecutionFailure {
-  code: string;
-  message: string | null;
-  retryable: boolean;
-}
-
 export interface ExecutionProgress {
   readonly stage: ExecutionStage | null;
   readonly stepCount: number | null;
@@ -98,7 +92,6 @@ export interface ExecutionProgress {
   readonly resultByteCount: number | null;
   readonly contentHash: string | null;
   readonly cacheHit: boolean;
-  readonly failure: ExecutionFailure | null;
 }
 
 export const IDLE_EXECUTION_PROGRESS: ExecutionProgress = {
@@ -113,7 +106,6 @@ export const IDLE_EXECUTION_PROGRESS: ExecutionProgress = {
   resultByteCount: null,
   contentHash: null,
   cacheHit: false,
-  failure: null,
 };
 
 /**
@@ -257,19 +249,8 @@ export function foldExecutionEvent(
           readString(payload, "content_hash") ?? state.contentHash,
       };
 
-    case "run_failed": {
-      const code = readString(payload, "code");
-      if (code === null) return { ...state, stage: "failed" };
-      return {
-        ...state,
-        stage: "failed",
-        failure: {
-          code,
-          message: readString(payload, "message"),
-          retryable: readBoolean(payload, "retryable"),
-        },
-      };
-    }
+    case "run_failed":
+      return { ...state, stage: "failed" };
 
     default:
       // Not an execution event. Same object back, so React can bail out.

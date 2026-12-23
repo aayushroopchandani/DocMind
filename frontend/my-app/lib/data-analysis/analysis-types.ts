@@ -68,6 +68,13 @@ export interface StageTokenUsage {
   usage: TokenUsage;
 }
 
+export interface AnalysisRunIssue {
+  code: string;
+  message: string;
+  count: number;
+  retryable: boolean;
+}
+
 export interface AnalysisRun {
   schema_version: number;
   run_id: string;
@@ -110,8 +117,8 @@ export interface AnalysisRun {
   patch_approval_status: RunApprovalStatus;
   /** The workbook revision an applied patch produced, from its receipt. */
   applied_workbook_revision: number | null;
-  warnings_summary: Array<{ code: string; message: string; count: number }>;
-  errors_summary: Array<{ code: string; message: string; count: number }>;
+  warnings_summary: AnalysisRunIssue[];
+  errors_summary: AnalysisRunIssue[];
   token_usage: TokenUsage;
   token_usage_by_stage: Record<string, StageTokenUsage>;
   model_versions: Record<string, string>;
@@ -145,6 +152,16 @@ export interface PlanDatasetProvenance {
   document_id: string | null;
   page_start: number | null;
   page_end: number | null;
+}
+
+export interface PlanWriteTarget {
+  workbook_id: string;
+  worksheet_id: string;
+  base_workbook_revision: number;
+  base_snapshot_hash: string;
+  /** The cells that `base_snapshot_hash` was made from. */
+  source_range_a1: string;
+  placement_policy: string;
 }
 
 export interface AnalysisPlan {
@@ -183,13 +200,7 @@ export interface AnalysisPlan {
     intent_id: string;
     destructive?: boolean;
     overwrite_formulas?: boolean;
-    target?: {
-      workbook_id: string;
-      worksheet_id: string;
-      base_workbook_revision: number;
-      base_snapshot_hash: string;
-      placement_policy: string;
-    };
+    target?: PlanWriteTarget;
   }>;
   expected_artifacts: Array<{ alias: string; kind: string; title: string }>;
   approval_policy: {

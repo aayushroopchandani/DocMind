@@ -13,7 +13,12 @@ from ..integration import (
     Phase7Progress,
     Phase7ProgressReporter,
 )
-from ..models.plans import AnalysisPlan
+from ..models.expressions import (
+    BooleanExpression,
+    Expression,
+    NullCheckExpression,
+)
+from ..models.plans import AnalysisPlan, FilterRowsStep
 from ..models import (
     AnalysisEventType,
     AnalysisRun,
@@ -32,6 +37,7 @@ from ..execution.admission import (
     RunAdmissionState,
     plan_contract_mismatch,
 )
+from ..execution.contracts import ExecutionFailureCode
 from ..execution.service import ExecutionOutcome, NativeExecutionService
 from ..planning.contracts import (
     PlanningOutcome,
@@ -58,6 +64,26 @@ from .state_machine import (
 
 
 logger = get_analysis_logger(__name__)
+
+# These are for the user. The code of an error and the log say what exactly failed.
+_SOMETHING_WENT_WRONG = "Something went wrong while answering this question."
+_ASK_AGAIN = "Something changed after you asked this. Please ask it again."
+_TOO_MANY_ROWS = "The answer is too long. Ask for totals, or for fewer rows."
+_CALCULATION_STOPPED_BY = {
+    ExecutionFailureCode.INPUT_UNAVAILABLE: _ASK_AGAIN,
+    ExecutionFailureCode.INPUT_VERSION_MISMATCH: _ASK_AGAIN,
+    ExecutionFailureCode.SEMANTIC_VIOLATION: (
+        "Some cells don't fit this calculation, such as an empty cell or a zero to "
+        "divide by."
+    ),
+    ExecutionFailureCode.ROW_LIMIT_EXCEEDED: _TOO_MANY_ROWS,
+    ExecutionFailureCode.CELL_LIMIT_EXCEEDED: _TOO_MANY_ROWS,
+    ExecutionFailureCode.OUTPUT_TOO_LARGE: _TOO_MANY_ROWS,
+    ExecutionFailureCode.TIMEOUT: (
+        "This calculation took too long. Ask about fewer rows, or ask something "
+        "simpler."
+    ),
+}
 
 _PHASE_RANK = {
     AnalysisRunPhase.CONTEXT_RESOLUTION: 0,
@@ -268,7 +294,8 @@ class DurableAnalysisWorker:
                                 limit=min(
                                     self._config.recovery_batch_size,
                                     max(capacity * 4, capacity),
-                                )
+                                ),
+                                include_queued=self._execution_service is not None,
                             )
                         )
                         for run in candidates:
@@ -559,6 +586,14 @@ class DurableAnalysisWorker:
     ) -> None:
         started = monotonic()
         try:
+            plan = await self._plan_to_calculate(run)
+            if plan is not None:
+                await self._execute_plan(
+                    run=run,
+                    plan=plan,
+                    lease_attempt=lease_attempt,
+                )
+                return
             await self._record_context(
                 run=run,
                 lease_attempt=lease_attempt,
@@ -636,11 +671,35 @@ class DurableAnalysisWorker:
                 lease_attempt=lease_attempt,
                 error=RunIssueSummary(
                     code="analysis_runtime_failed",
-                    message="The data-analysis pipeline could not complete.",
+                    message=_SOMETHING_WENT_WRONG,
                     retryable=True,
                 ),
                 elapsed_ms=(monotonic() - started) * 1000,
             )
+
+    async def _plan_to_calculate(self, run: AnalysisRun) -> AnalysisPlan | None:
+        """Return the stored plan of a run that only has to be calculated.
+
+        The user approved it, or another worker stopped halfway. Starting over would
+        ask the AI again, which can give a different plan than the approved one.
+        """
+
+        if (
+            self._execution_service is None
+            or self._planning_service is None
+            or run.phase != AnalysisRunPhase.EXECUTION
+        ):
+            return None
+        plan = await self._planning_service.get_current_plan(
+            user_id=run.user_id,
+            run_id=run.run_id,
+        )
+        if (plan.plan_id, plan.plan_hash) != (
+            run.current_plan_id,
+            run.current_plan_hash,
+        ):
+            return None
+        return plan
 
     async def _record_context(
         self,
@@ -827,7 +886,7 @@ class DurableAnalysisWorker:
             if result.errors
             else RunIssueSummary(
                 code="phase7_pipeline_failed",
-                message="The data-analysis pipeline could not complete.",
+                message=_SOMETHING_WENT_WRONG,
                 retryable=False,
             )
         )
@@ -895,7 +954,7 @@ class DurableAnalysisWorker:
                 lease_attempt=lease_attempt,
                 error=RunIssueSummary(
                     code="planning_artifacts_missing",
-                    message="Prepared evidence did not include planning artifacts.",
+                    message=_SOMETHING_WENT_WRONG,
                     retryable=False,
                 ),
                 warnings=result.warnings,
@@ -950,7 +1009,7 @@ class DurableAnalysisWorker:
             ),
         }
         base_summary = {
-            "warnings_summary": (*result.warnings, *planning.warnings),
+            "warnings_summary": (*planning.warnings, *result.warnings)[:100],
             "errors_summary": (*result.errors, *planning.errors),
             "final_dataset_ids": result.final_dataset_ids,
             "model_versions": model_versions,
@@ -973,7 +1032,7 @@ class DurableAnalysisWorker:
                 if planning.errors
                 else RunIssueSummary(
                     code="planning_failed",
-                    message="A safe analysis plan could not be generated.",
+                    message=_SOMETHING_WENT_WRONG,
                     retryable=True,
                 )
             )
@@ -1041,11 +1100,7 @@ class DurableAnalysisWorker:
         if admission is ExecutionAdmission.REJECT:
             error = RunIssueSummary(
                 code="plan_execution_admission_rejected",
-                message=(
-                    "The validated plan does not match the active execution "
-                    "schema, canonicalization rules, and capability profile. "
-                    "Re-planning is required."
-                ),
+                message=_ASK_AGAIN,
                 retryable=False,
             )
             await self._state_machine.transition(
@@ -1227,7 +1282,7 @@ class DurableAnalysisWorker:
         run: AnalysisRun,
         plan: AnalysisPlan,
         lease_attempt: int,
-        summary: dict[str, object],
+        summary: dict[str, object] | None = None,
     ) -> None:
         """Drain one queued plan through the native engine.
 
@@ -1293,17 +1348,7 @@ class DurableAnalysisWorker:
         elapsed_ms = (monotonic() - started) * 1000
 
         if not outcome.succeeded:
-            error = RunIssueSummary(
-                code=(
-                    outcome.failure_code.value
-                    if outcome.failure_code is not None
-                    else "native_execution_failed"
-                ),
-                message=(
-                    outcome.failure_message or "Native execution did not complete."
-                ),
-                retryable=False,
-            )
+            error = _calculation_error(outcome)
             await self._finish_failed(
                 run=current,
                 lease_attempt=lease_attempt,
@@ -1333,6 +1378,10 @@ class DurableAnalysisWorker:
             )
             return
 
+        summary = {**(summary or {}), **_execution_linkage(outcome)}
+        if outcome.row_count == 0:
+            notes = summary.get("warnings_summary", current.warnings_summary)
+            summary["warnings_summary"] = (_empty_result_note(plan), *notes)[:100]
         await self._state_machine.transition(
             user_id=run.user_id,
             run_id=run.run_id,
@@ -1357,10 +1406,7 @@ class DurableAnalysisWorker:
             deduplication_key=f"attempt-{lease_attempt}:execution-completed",
             worker_id=self._worker_id,
             lease_attempt=lease_attempt,
-            summary_updates={
-                **summary,
-                **_execution_linkage(outcome),
-            },
+            summary_updates=summary,
         )
         analysis_metrics.record_run_outcome(AnalysisRunOutcome.COMPLETED.value)
         log_analysis_event(
@@ -1593,6 +1639,49 @@ def _execution_linkage(outcome: ExecutionOutcome) -> dict[str, object]:
         "current_execution_id": outcome.execution_id,
         "current_execution_key": outcome.execution_key,
     }
+
+
+def _calculation_error(outcome: ExecutionOutcome) -> RunIssueSummary:
+    """Say in plain words why a calculation failed.
+
+    The technical reason stays in the execution's own record. Only a column with a
+    value that can't be read is explained there in plain words already.
+    """
+
+    code = outcome.failure_code
+    message = _CALCULATION_STOPPED_BY.get(code, _SOMETHING_WENT_WRONG)
+    if code is ExecutionFailureCode.SCHEMA_MISMATCH and outcome.failure_message:
+        message = outcome.failure_message
+    return RunIssueSummary(
+        code=code.value if code is not None else "native_execution_failed",
+        message=message,
+        retryable=False,
+    )
+
+
+def _empty_result_note(plan: AnalysisPlan) -> RunIssueSummary:
+    """Say what an empty table means, because on its own it looks like a mistake."""
+
+    conditions = [
+        step.predicate for step in plan.steps if isinstance(step, FilterRowsStep)
+    ]
+    return RunIssueSummary(
+        code="empty_result",
+        message=(
+            "No missing values were found."
+            if conditions and all(map(_finds_empty_cells, conditions))
+            else "No rows in your data match this question."
+        ),
+    )
+
+
+def _finds_empty_cells(condition: Expression) -> bool:
+    if isinstance(condition, BooleanExpression):
+        return all(map(_finds_empty_cells, condition.operands))
+    return (
+        isinstance(condition, NullCheckExpression)
+        and condition.operator == "is_null"
+    )
 
 
 def _merge_usage(left: TokenUsage, right: TokenUsage) -> TokenUsage:

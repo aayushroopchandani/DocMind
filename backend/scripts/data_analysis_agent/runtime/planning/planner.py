@@ -14,6 +14,12 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from config.settings import settings
 
+from ...ai_service import (
+    AI_SERVICE_BUSY,
+    AI_SERVICE_REFUSED,
+    AIServiceError,
+    ask_model,
+)
 from ..models.plans import PLANNER_PROMPT_VERSION, PlanProposal
 from ..models.runs import StageTokenUsage, TokenUsage
 from ..observability import measure_llm_call
@@ -81,14 +87,26 @@ question and the real columns. The question may use another word for a column, s
 revenue for "Sales". When it asks for a chart, a summary or a formula, return the table
 with the numbers behind it.
 
+A question about an amount in one part of the data, such as the sales in one region,
+asks for the total and not for the rows behind it. List rows only when the question
+asks for them. Never add up prices, rates or percentages.
+
 A ratio per group, such as a profit margin per region, is one total divided by another.
 Aggregate both columns first and divide after that. The average of the rows' own ratios
-is a different number.
+is a different number. A fixed amount per group, such as a rent per region, also comes
+after the totals, so that it counts once per group.
+
+Every row counts, also when two rows are exactly the same. When the question asks to
+leave duplicate rows out, start with one deduplicate step that has every column of the
+table in key_columns, and use its output for the next steps, such as the totals.
 
 When the question needs data that no supplied column holds, and that cannot be
 calculated from them either, never calculate something else in its place. Return only
 {"cannot_answer": "..."}, with one short sentence that tells the user what is missing
 from their data. Use no column keys or aliases in it.
+
+An empty table is an answer too. When the statistics show that no row will match, such
+as a search for missing values in columns that have none, return the plan anyway.
 
 Otherwise return one JSON
 object with exactly: intent, assumptions, steps, write_intents, expected_artifacts.
@@ -158,6 +176,8 @@ class PlannerInvocation(BaseModel):
 
 # The planner's own reply that the data doesn't hold what the question asks for.
 CANNOT_ANSWER = "planner_cannot_answer"
+# No reply at all, so there is nothing that a second look could repair.
+NO_REPLY = frozenset({"planner_unavailable", AI_SERVICE_BUSY, AI_SERVICE_REFUSED})
 
 
 class PlannerOutputError(RuntimeError):
@@ -258,6 +278,7 @@ class TypedAnalysisPlanner:
                 SystemMessage(content=PLANNER_SYSTEM_PROMPT),
                 HumanMessage(content=json.dumps(payload, ensure_ascii=False)),
             ],
+            context=context,
             stage="planning",
         )
 
@@ -294,6 +315,7 @@ class TypedAnalysisPlanner:
                 SystemMessage(content=PLANNER_SYSTEM_PROMPT),
                 HumanMessage(content=json.dumps(payload, ensure_ascii=False)),
             ],
+            context=context,
             stage="plan_repair",
         )
 
@@ -301,6 +323,7 @@ class TypedAnalysisPlanner:
         self,
         messages: list[Any],
         *,
+        context: PlanningContext,
         stage: str,
     ) -> PlannerInvocation:
         generator = self._generator or get_planning_llm()
@@ -311,7 +334,15 @@ class TypedAnalysisPlanner:
                 model=self.model,
                 prompt_version=PLANNER_PROMPT_VERSION,
             ) as measurement:
-                response = await generator.ainvoke(messages)
+                response = await ask_model(lambda: generator.ainvoke(messages))
+        except AIServiceError as exc:
+            stage_usage = measurement.result if measurement else None
+            raise PlannerOutputError(
+                str(exc),
+                code=exc.code,
+                token_usage=(stage_usage.usage if stage_usage else None),
+                stage_usage=stage_usage,
+            ) from exc
         except (
             OutputParserException,
             ValidationError,
@@ -328,7 +359,7 @@ class TypedAnalysisPlanner:
         except Exception as exc:
             stage_usage = measurement.result if measurement else None
             raise PlannerOutputError(
-                "The planning model is temporarily unavailable.",
+                "The AI model gave no answer. Please try again.",
                 code="planner_unavailable",
                 token_usage=(stage_usage.usage if stage_usage else None),
                 stage_usage=stage_usage,
@@ -356,6 +387,7 @@ class TypedAnalysisPlanner:
         try:
             if parsed is None:
                 parsed = _raw_json(raw)
+            parsed = _tidy(parsed)
             if reason := _cannot_answer(parsed):
                 raise PlannerOutputError(
                     reason,
@@ -367,7 +399,7 @@ class TypedAnalysisPlanner:
                 parsed
                 if isinstance(parsed, PlanProposal)
                 else PlanProposal.model_validate(
-                    _normalize_proposal_payload(parsed)
+                    _normalize_proposal_payload(parsed, context)
                 )
             )
         except ValidationError as exc:
@@ -511,11 +543,35 @@ def _usage(raw: object) -> TokenUsage:
     )
 
 
+# Gemini writes a line such as `-estimate: {` now and then, with a stray dash.
+_STRAY_DASH = re.compile(r'^(\s*)-\s*"?(\w+)"?(?=\s*:)', re.MULTILINE)
+
+
 def _raw_json(raw: object) -> object:
     content = getattr(raw, "content", None)
     if not isinstance(content, str) or not content.strip():
         raise ValueError("planner response did not contain JSON text")
-    return json.loads(content)
+    try:
+        return json.loads(content)
+    except ValueError:
+        return json.loads(_STRAY_DASH.sub(r'\1"\2"', content))
+
+
+def _tidy(value: object) -> object:
+    """Remove two slips that Gemini makes now and then.
+
+    One is a space in a key, such as " estimate". The other is a rule for dividing by
+    zero where nothing is divided. The whole plan was refused for either of them.
+    """
+
+    if isinstance(value, list):
+        return [_tidy(item) for item in value]
+    if not isinstance(value, dict):
+        return value
+    output = {str(key).strip(): _tidy(item) for key, item in value.items()}
+    if output.get("kind") == "binary" and output.get("operator") != "safe_divide":
+        output.pop("zero_division", None)
+    return output
 
 
 def _cannot_answer(reply: object) -> str:
@@ -525,7 +581,7 @@ def _cannot_answer(reply: object) -> str:
     return " ".join(reason.split())[:500] if isinstance(reason, str) else ""
 
 
-def _normalize_proposal_payload(value: object) -> object:
+def _normalize_proposal_payload(value: object, context: PlanningContext) -> object:
     """Normalize harmless provider formatting before strict Pydantic parsing."""
 
     if not isinstance(value, dict):
@@ -545,12 +601,29 @@ def _normalize_proposal_payload(value: object) -> object:
             if isinstance(intent, dict)
             else intent
             for intent in intents
+            # A mistake in a write that is never made can't spoil the answer.
+            if context.makes_write(
+                intent.get("kind") if isinstance(intent, dict) else None
+            )
+        ]
+    artifacts = output.get("expected_artifacts")
+    if isinstance(artifacts, list):
+        # The title is only shown, so a plan without one is still a good plan.
+        output["expected_artifacts"] = [
+            {**artifact, "title": artifact.get("title") or "Result"}
+            if isinstance(artifact, dict)
+            else artifact
+            for artifact in artifacts
         ]
     return _normalize_column_identifiers(output)
 
 
 def _normalize_step_payload(step: dict[str, object]) -> dict[str, object]:
     output = dict(step)
+    schema = output.get("expected_schema")
+    if output.get("kind") == "derive_column" and isinstance(schema, list) and schema:
+        # The new column is the last one in the step's own schema.
+        output.setdefault("output_column", schema[-1])
     estimate = output.get("estimate")
     if isinstance(estimate, dict):
         normalized_estimate = dict(estimate)

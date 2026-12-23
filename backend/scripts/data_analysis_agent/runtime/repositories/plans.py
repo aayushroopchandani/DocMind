@@ -10,7 +10,7 @@ from pymongo.errors import DuplicateKeyError, PyMongoError
 
 from db.mongodb import get_db
 
-from ..execution.admission import plan_contract_mismatch
+from ..execution.admission import evaluate_admission, plan_contract_mismatch
 from ..models.events import AnalysisEventType, AnalysisRunEvent
 from ..models.capabilities import ExecutorCapabilities
 from ..models.plans import (
@@ -399,43 +399,33 @@ class MongoAnalysisPlanRepository:
             else AnalysisPlanStatus.REJECTED
         )
         target_run_approval = RunApprovalStatus(status.value)
-        queues_execution = (
-            status == PlanApprovalStatus.APPROVED
-            and self._capabilities.native_execution_ready
-        )
-        if status != PlanApprovalStatus.APPROVED:
-            target_outcome = AnalysisRunOutcome.REJECTED
-        elif queues_execution:
-            target_outcome = AnalysisRunOutcome.QUEUED_FOR_EXECUTION
-        else:
-            target_outcome = AnalysisRunOutcome.PLAN_READY
-        target_run_status = (
-            AnalysisRunStatus.WAITING
-            if queues_execution
-            else AnalysisRunStatus.SUCCEEDED
-        )
-        target_run_phase = (
-            AnalysisRunPhase.EXECUTION
-            if queues_execution
-            else AnalysisRunPhase.COMPLETED
-        )
         event_type = (
             AnalysisEventType.PLAN_APPROVED
             if status == PlanApprovalStatus.APPROVED
             else AnalysisEventType.PLAN_REJECTED
         )
         deduplication_key = f"plan-decision:{decision_id}"
-        payload = {
-            "plan_id": plan_id,
-            "revision": expected_revision,
-            "plan_hash": expected_plan_hash,
-            "decision_id": decision_id,
-            "queued_for_execution": queues_execution,
-            "rejection_reason": (
-                rejection_reason.value if rejection_reason is not None else None
-            ),
-        }
         database = self._db()
+
+        def queues_execution(plan: AnalysisPlan) -> bool:
+            # The same rule as for a plan that needs no approval. A plan that this
+            # deployment can't run would only fail in the queue.
+            return (
+                status == PlanApprovalStatus.APPROVED
+                and evaluate_admission(plan, self._capabilities).queued
+            )
+
+        def payload(plan: AnalysisPlan) -> dict[str, Any]:
+            return {
+                "plan_id": plan_id,
+                "revision": expected_revision,
+                "plan_hash": expected_plan_hash,
+                "decision_id": decision_id,
+                "queued_for_execution": queues_execution(plan),
+                "rejection_reason": (
+                    rejection_reason.value if rejection_reason is not None else None
+                ),
+            }
 
         async def decision_transaction(session: Any) -> PlanDecisionResult:
             duplicate_document = await database[
@@ -474,12 +464,9 @@ class MongoAnalysisPlanRepository:
                     plan_hash=expected_plan_hash,
                     input_signature=expected_input_signature,
                     status=status,
-                    outcome=target_outcome,
-                    run_status=target_run_status,
-                    run_phase=target_run_phase,
                     event_type=event_type,
                     decision_id=decision_id,
-                    payload=payload,
+                    payload=payload(plan),
                 ):
                     raise AnalysisPlanConflictError(
                         "decision ID was reused for a different approval"
@@ -574,17 +561,30 @@ class MongoAnalysisPlanRepository:
                     }
                 ).model_dump(mode="python")
             )
+            if queues_execution(plan):
+                next_step: dict[str, object] = {
+                    "status": AnalysisRunStatus.WAITING,
+                    "phase": AnalysisRunPhase.EXECUTION,
+                    "outcome": AnalysisRunOutcome.QUEUED_FOR_EXECUTION,
+                    "completed_at": None,
+                }
+            else:
+                next_step = {
+                    "status": AnalysisRunStatus.SUCCEEDED,
+                    "phase": AnalysisRunPhase.COMPLETED,
+                    "outcome": (
+                        AnalysisRunOutcome.PLAN_READY
+                        if status == PlanApprovalStatus.APPROVED
+                        else AnalysisRunOutcome.REJECTED
+                    ),
+                    "completed_at": operation_time,
+                }
             decided_run = AnalysisRun.model_validate(
                 run.model_copy(
                     update={
-                        "status": target_run_status,
-                        "phase": target_run_phase,
-                        "outcome": target_outcome,
+                        **next_step,
                         "plan_approval_status": target_run_approval,
                         "updated_at": operation_time,
-                        "completed_at": (
-                            None if queues_execution else operation_time
-                        ),
                         "version": run.version + 1,
                         "last_event_sequence": run.last_event_sequence + 1,
                     }
@@ -640,7 +640,7 @@ class MongoAnalysisPlanRepository:
                 event_type=event_type,
                 status=decided_run.status,
                 phase=decided_run.phase,
-                payload=payload,
+                payload=payload(plan),
                 deduplication_key=deduplication_key,
                 trace_id=trace_id,
                 occurred_at=operation_time,
@@ -848,22 +848,17 @@ def _is_same_plan_decision(
     plan_hash: str,
     input_signature: str,
     status: PlanApprovalStatus,
-    outcome: AnalysisRunOutcome,
-    run_status: AnalysisRunStatus,
-    run_phase: AnalysisRunPhase,
     event_type: AnalysisEventType,
     decision_id: str,
     payload: Mapping[str, Any],
 ) -> bool:
+    # Not the run's status: an approved run can be finished by now.
     return (
         plan.revision == revision
         and plan.plan_hash == plan_hash
         and plan.input_signature == input_signature
         and plan.approval.status == status
         and plan.approval.decision_id == decision_id
-        and run.status == run_status
-        and run.phase == run_phase
-        and run.outcome == outcome
         and run.current_plan_id == plan.plan_id
         and run.current_plan_hash == plan_hash
         and run.plan_approval_status == RunApprovalStatus(status.value)

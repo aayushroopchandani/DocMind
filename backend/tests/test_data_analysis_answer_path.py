@@ -2,8 +2,9 @@
 
 docs/known-problems.md describes these problems. P2 to P6 sat one behind the other,
 so every question failed. P7 and P8 stopped many questions, and P9 gave wrong
-totals. Each has its own tests here, and the last tests send questions through the
-whole backend, the way the page does.
+totals. P13 to P16 were dead ends after that: approving a plan, or asking the same
+thing again. Each has its own tests here, and the last tests send questions through
+the whole backend, the way the page does.
 
 No test here calls a paid service. See tests/whole_backend.py.
 """
@@ -261,6 +262,38 @@ class StoredCalculationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(found, finished)
 
 
+    async def test_a_calculation_can_start_again_after_a_failure(self) -> None:
+        """P16: it said "running", but still had the time and reason of the failure."""
+
+        store = MongoExecutionRepository(self.database)
+        first = await store.reserve(_execution(run_id=str(uuid4())))
+        first = await store.start(
+            execution=first,
+            worker_id="worker-1",
+            fencing_token=2,
+        )
+        failed = await store.fail(
+            execution=first,
+            code="input_unavailable",
+            message="A table was gone.",
+        )
+
+        # The same question again. Its own count of attempts starts at one.
+        again = await store.reserve(_execution(run_id=str(uuid4())))
+        running = await store.start(
+            execution=again,
+            worker_id="worker-1",
+            fencing_token=1,
+        )
+
+        self.assertEqual(again, failed)
+        self.assertEqual(running.status, ExecutionStatus.RUNNING)
+        self.assertIsNone(running.finished_at)
+        self.assertIsNone(running.failure_code)
+        self.assertIsNone(running.failure_message)
+        self.assertGreaterEqual(running.started_at, failed.finished_at)
+
+
 class StoredRecordsInMongoDBTests(StoredCalculationTests):
     """The same check on a real MongoDB, plus the two stores behind Edit mode."""
 
@@ -465,6 +498,30 @@ class PublishedResultTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(outcome.published)
         self.assertEqual(outcome.row_count, 8)
         self.assertEqual(store.upload_count, 4)
+
+    async def test_two_questions_can_need_the_same_calculation_at_once(self) -> None:
+        """P15: the second one took over the first one's record and made it fail."""
+
+        class SlowResolver(_StubResolver):
+            async def resolve(self, **request: Any):
+                await asyncio.sleep(0.2)
+                return await super().resolve(**request)
+
+        service, store, _repository = build_service()
+        service._resolver = SlowResolver(rows_per_dataset=8)
+        plan = _plan()
+        same_plan = plan.model_copy(
+            update={"run_id": str(uuid4()), "plan_id": str(uuid4())}
+        )
+
+        outcomes = await asyncio.gather(
+            service.execute(plan=plan, run=_run_state(plan)),
+            service.execute(plan=same_plan, run=_run_state(same_plan)),
+        )
+
+        for outcome in outcomes:
+            self.assertTrue(outcome.published, outcome.failure_message)
+        self.assertEqual(len({outcome.content_hash for outcome in outcomes}), 1)
 
 
 # --------------------------------------------------------------------------- P5
@@ -826,6 +883,90 @@ class NormalWordingTests(unittest.IsolatedAsyncioTestCase):
         (again,) = asked[1]["validation_errors"]
         self.assertIn("The columns are: Company, Revenue", again["message"])
 
+    async def test_a_fixed_amount_per_group_counts_once(self) -> None:
+        """Real Gemini took a rent per region off every row of that region."""
+
+        template = _proposal(with_write=False).model_dump(mode="json")
+        company, revenue = template["steps"][0]["expected_schema"]
+        amount = {key: revenue[key] for key in ("data_type", "unit")}
+
+        def calculate(source: str, operator: str, right: dict) -> dict[str, Any]:
+            return {
+                "kind": "derive_column",
+                "step_id": f"{operator}_{source}",
+                "executor": "native",
+                "output_column": {**revenue, "key": "net", "label": "Net"},
+                "expression": {
+                    "kind": "binary",
+                    "operator": operator,
+                    "left": {"kind": "column_ref", "column_key": source},
+                    "right": right,
+                },
+            }
+
+        def add_up(source: str) -> dict[str, Any]:
+            output = {**revenue, "key": f"total_{source}", "label": "Total"}
+            metric = {
+                "input_column_key": source,
+                "function": "sum",
+                "output_column": output,
+            }
+            return {
+                "kind": "aggregate",
+                "step_id": "add_up",
+                "executor": "native",
+                "group_by": [company["key"]],
+                "metrics": [metric],
+            }
+
+        def plan(first: dict[str, Any], then: dict[str, Any]) -> dict[str, Any]:
+            first |= {"input_alias": "input_1", "output_alias": "first"}
+            then |= {"input_alias": "first", "output_alias": "then"}
+            columns = [company, revenue]
+            for step in (first, then):
+                if step["kind"] == "aggregate":
+                    columns = [company, step["metrics"][0]["output_column"]]
+                else:
+                    columns = [*columns, step["output_column"]]
+                step["expected_schema"] = columns
+            return {**template, "steps": [first, then]}
+
+        rent = {"kind": "literal", "value": 100, **amount}
+        discounted = {
+            "kind": "binary",
+            "operator": "subtract",
+            "left": {"kind": "literal", "value": 1, "data_type": "number"},
+            "right": {"kind": "literal", "value": 0.1, "data_type": "number"},
+        }
+        every_row = plan(
+            calculate(revenue["key"], "subtract", rent),
+            add_up("net"),
+        )
+        once = plan(
+            add_up(revenue["key"]),
+            calculate(f"total_{revenue['key']}", "subtract", rent),
+        )
+        discount = plan(
+            calculate(revenue["key"], "multiply", discounted),
+            add_up("net"),
+        )
+
+        note = ["fixed_amount_per_row"]
+        for name, replies, first_step, notes in (
+            ("the planner corrects it", (every_row, once), "aggregate", []),
+            ("it means every row", (every_row, every_row), "derive_column", note),
+            ("it is only wrong later", ({}, every_row), "derive_column", note),
+            ("the total comes first", (once,), "aggregate", []),
+            ("a discount is no amount", (discount,), "derive_column", []),
+        ):
+            with self.subTest(name):
+                result, asked = await self._plan(*replies)
+
+                self.assertEqual(result.outcome, PlanningOutcome.PLAN_READY)
+                self.assertEqual(result.plan.steps[0].kind, first_step)
+                self.assertEqual([item.code for item in result.warnings], notes)
+                self.assertEqual(len(asked), len(replies))
+
     async def test_a_calculated_column_may_hold_blanks(self) -> None:
         # Gemini often says that it won't, and one empty cell is enough to be wrong.
         # That made the plan for "profit margin per region" fail twice.
@@ -979,6 +1120,31 @@ _SHEET = (
 )
 
 
+class _SometimesBusyModel:
+    """Refuse the calls that the question says are refused, and answer the others."""
+
+    def __init__(self) -> None:
+        self._refused: Counter[str] = Counter()
+
+    def __call__(self, question: dict[str, Any]) -> dict[str, Any] | int:
+        planning = "planning_context" in question
+        prompt = (
+            question["planning_context"]["prompt"]
+            if planning
+            else question.get("user_request", "")
+        )
+        busy = (
+            "with a busy planner" in prompt
+            if planning
+            else "with a busy first step" in prompt
+        )
+        # The service refuses three calls, and then it works again.
+        if planning and "with a slow start" in prompt:
+            self._refused[prompt] += 1
+            busy = self._refused[prompt] <= 3
+        return 429 if busy else _well_behaved_model(question)
+
+
 def _well_behaved_model(question: dict[str, Any]) -> dict[str, Any]:
     """Reply the way a good model does at each of the agent's AI steps."""
 
@@ -1029,14 +1195,39 @@ def _well_behaved_model(question: dict[str, Any]) -> dict[str, Any]:
 def _plan_for(context: dict[str, Any]) -> dict[str, Any]:
     if "salary" in context["prompt"]:
         return {"cannot_answer": "The sheet has no column with salaries."}
+    unsure = "estimate" in context["prompt"]
     sheet = context["input_datasets"][0]
     (guard,) = context["workbook_guards"]
     by_label = {item["label"]: item for item in sheet["columns"]}
     region, sales = by_label["Region"], by_label["Sales"]
     total = {**sales, "key": "total_sales", "label": "Total sales"}
+    condition = _condition_for(context["prompt"], region, sales)
+    if condition:
+        return {
+            "intent": "The rows that the question is about.",
+            "assumptions": [],
+            "steps": [
+                {
+                    "kind": "filter_rows",
+                    "step_id": "matching_rows",
+                    "executor": "native",
+                    "input_alias": sheet["alias"],
+                    "output_alias": "matching_rows",
+                    "predicate": condition,
+                    "expected_schema": sheet["columns"],
+                    "estimate": {
+                        "rows_scanned": sheet["row_count"],
+                        "duration_seconds": 1,
+                    },
+                }
+            ],
+            "write_intents": [],
+            "expected_artifacts": [],
+        }
     return {
         "intent": "Total sales for each region.",
-        "assumptions": [],
+        # More than two of these, and the plan has to wait for approval.
+        "assumptions": ["One", "Two", "Three"] if unsure else [],
         "steps": [
             {
                 "kind": "aggregate",
@@ -1080,6 +1271,31 @@ def _plan_for(context: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _condition_for(
+    prompt: str,
+    region: dict[str, Any],
+    sales: dict[str, Any],
+) -> dict[str, Any] | None:
+    if "missing values" in prompt:
+        return {
+            "kind": "null_check",
+            "operator": "is_null",
+            "expression": {"kind": "column_ref", "column_key": sales["key"]},
+        }
+    if "Centre region" in prompt:
+        return {
+            "kind": "compare",
+            "operator": "equal",
+            "left": {"kind": "column_ref", "column_key": region["key"]},
+            "right": {
+                "kind": "literal",
+                "value": "Centre",
+                "data_type": "string",
+            },
+        }
+    return None
+
+
 _QUESTIONS = {
     "dates": Question("Show sales by region", _SHEET, date_columns=("Date",)),
     "wording": Question(
@@ -1100,6 +1316,77 @@ _QUESTIONS = {
     "repeated rows": Question(
         "Show sales by region",
         (("Region", "Sales"), ("North", 100), ("North", 100), ("South", 50)),
+    ),
+    "nothing missing": Question(
+        "Find missing values",
+        (("Region", "Sales"), ("North", 100), ("South", 50)),
+    ),
+    "no such region": Question(
+        "Show sales in the Centre region",
+        (("Region", "Sales"), ("North", 100), ("South", 50)),
+    ),
+    "total row": Question(
+        "Show sales by region",
+        (("Region", "Sales"), ("North", 100), ("South", 50), ("Total", 150)),
+    ),
+    "empty row": Question(
+        "Show sales by region",
+        (
+            ("Region", "Sales"),
+            ("North", 100),
+            ("South", 50),
+            (None, None),
+            ("North", 130),
+        ),
+    ),
+    "target below": Question(
+        "Show sales by region",
+        (
+            ("Region", "Sales"),
+            ("North", 100),
+            ("South", 50),
+            (None, None),
+            ("Target", 500),
+        ),
+    ),
+    "asked once": Question(
+        "Show sales by region",
+        _SHEET,
+        date_columns=("Date",),
+        workbook="same-workbook",
+    ),
+    "asked again": Question(
+        "Show sales by region once more",
+        _SHEET,
+        date_columns=("Date",),
+        workbook="same-workbook",
+    ),
+    "needs approval": Question(
+        "Give me an estimate of the sales by region",
+        _SHEET,
+        date_columns=("Date",),
+        approve=True,
+    ),
+    "busy first step": Question(
+        "Show sales by region, with a busy first step",
+        _SHEET,
+        date_columns=("Date",),
+    ),
+    "busy for a moment": Question(
+        "Show sales by region, with a slow start",
+        _SHEET,
+        date_columns=("Date",),
+    ),
+    "busy planner": Question(
+        "Show sales by region, with a busy planner",
+        _SHEET,
+        date_columns=("Date",),
+    ),
+    "edit mode": Question(
+        "Put the total sales by region next to the current table",
+        _SHEET,
+        mode="edit",
+        date_columns=("Date",),
     ),
     "two tables": Question(
         "Show sales by region",
@@ -1131,7 +1418,11 @@ class WholeAnswerPathTests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls) -> None:
-        cls.answers = ask_the_backend(_QUESTIONS, _well_behaved_model)
+        cls.answers = ask_the_backend(
+            _QUESTIONS,
+            _SometimesBusyModel(),
+            ANALYSIS_AI_BUSY_WAIT_SECONDS="2",
+        )
 
     def _assert_right_totals(self, name: str) -> None:
         names, *rows = _QUESTIONS[name].sheet
@@ -1185,6 +1476,54 @@ class WholeAnswerPathTests(unittest.TestCase):
             {"planner_cannot_answer": "The sheet has no column with salaries."},
         )
 
+    def test_a_total_row_does_not_count_twice(self) -> None:
+        """P33: "Total" was listed as a region, with the sales of all regions."""
+
+        answer = self.answers["total row"]
+
+        self.assertEqual(rows_of(answer), [["North", 100], ["South", 50]])
+        self.assertEqual(
+            notes_of(answer),
+            {
+                "total_rows_left_out": "The total row in A1:B4 was left out, so that "
+                "nothing counts twice."
+            },
+        )
+
+    def test_rows_below_an_empty_row_count(self) -> None:
+        """P34: North was 100, without a word about the other rows."""
+
+        answer = self.answers["empty row"]
+
+        self.assertEqual(rows_of(answer), [["North", 230], ["South", 50]])
+        self.assertEqual(notes_of(answer), {})
+
+    def test_the_user_hears_about_rows_that_may_be_missing(self) -> None:
+        """P34: "Target 500" could be a sale, so the user has to know."""
+
+        answer = self.answers["target below"]
+
+        self.assertEqual(rows_of(answer), [["North", 100], ["South", 50]])
+        self.assertEqual(
+            notes_of(answer),
+            {
+                "rows_below_empty_row": "The rows in A5:B5 come after an empty row and "
+                "have no column names, so they may be missing from this answer."
+            },
+        )
+
+    def test_an_empty_table_is_explained(self) -> None:
+        """P18: "No rows" looks like a mistake, also when it is good news."""
+
+        for name, note in (
+            ("nothing missing", "No missing values were found."),
+            ("no such region", "No rows in your data match this question."),
+        ):
+            with self.subTest(name):
+                self.assertEqual(self.answers[name]["run"]["status"], "succeeded")
+                self.assertEqual(rows_of(self.answers[name]), [])
+                self.assertEqual(notes_of(self.answers[name]), {"empty_result": note})
+
     def test_a_question_that_asks_for_a_write_in_ask_mode(self) -> None:
         """P8: the user gets the answer and hears that the sheet didn't change."""
 
@@ -1195,6 +1534,65 @@ class WholeAnswerPathTests(unittest.TestCase):
                 "sheet_not_changed": "Ask mode doesn't change your sheet, so the "
                 "result is only shown here."
             },
+        )
+
+    def test_a_busy_first_step_does_not_stop_the_answer(self) -> None:
+        """P11: it only makes a guess that the planner checks against the sheet."""
+
+        self._assert_right_totals("busy first step")
+
+    def test_the_agent_waits_while_the_ai_service_is_busy(self) -> None:
+        """P11: one short pause is often enough."""
+
+        self._assert_right_totals("busy for a moment")
+
+    def test_the_user_hears_that_the_ai_service_is_busy(self) -> None:
+        """P11: it isn't the question that has to change."""
+
+        run = self.answers["busy planner"]["run"]
+
+        self.assertEqual(run["status"], "failed")
+        self.assertEqual(
+            [(error["code"], error["message"]) for error in run["errors_summary"]],
+            [
+                (
+                    "ai_service_busy",
+                    "The AI service is busy right now. Please try again in a minute.",
+                )
+            ],
+        )
+
+    def test_an_approved_plan_is_calculated(self) -> None:
+        """P13 and P14: the click was refused, and an approved plan never started."""
+
+        self._assert_right_totals("needs approval")
+        run = self.answers["needs approval"]["run"]
+        self.assertEqual(run["plan_approval_status"], "approved")
+        # Approving doesn't ask the AI again.
+        self.assertEqual(run["token_usage_by_stage"]["planning"]["call_count"], 1)
+
+    def test_edit_mode_shows_the_result(self) -> None:
+        """P14: nothing can apply a change yet, so the plan ended without a result."""
+
+        self._assert_right_totals("edit mode")
+        self.assertEqual(
+            notes_of(self.answers["edit mode"]),
+            {
+                "sheet_not_changed": "Edit mode can't change your sheet yet, so the "
+                "result is only shown here."
+            },
+        )
+
+    def test_a_repeated_question_shows_its_table(self) -> None:
+        """P15: it said "Complete, Reused" and showed nothing."""
+
+        first, second = self.answers["asked once"], self.answers["asked again"]
+
+        self._assert_right_totals("asked again")
+        self.assertNotEqual(first["run"]["run_id"], second["run"]["run_id"])
+        self.assertEqual(
+            first["execution"]["execution_id"],
+            second["execution"]["execution_id"],
         )
 
     def test_repeated_rows_all_count(self) -> None:

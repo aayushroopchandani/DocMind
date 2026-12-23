@@ -1,0 +1,256 @@
+/**
+ * Check what the AI Analyst panel tells the user, and what it sends for an approval.
+ *
+ * These are P13 and P17 to P19 in docs/known-problems.md. The page said "Waiting for
+ * approval" when the agent needed a clearer question, "Completed" when a run had failed,
+ * and offered questions that the agent can't answer. The Approve button sent the
+ * version of the sheet for plans that don't change it, and the backend refused that.
+ *
+ * Run with:  npm run verify:analyst-panel
+ */
+
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+
+/* ---------------- compile the real modules for Node ---------------- */
+// `npm run typecheck` checks the types, so this only has to produce JavaScript.
+
+const workspace = mkdtempSync(join(tmpdir(), "analyst-panel-"));
+const modules = ["run-status.ts", "plan-approval.ts", "suggestions.ts"];
+for (const name of modules) {
+  // They only import types from other modules, so those lines can go.
+  const source = readFileSync(`lib/data-analysis/${name}`, "utf8")
+    .replace(/^import type [\s\S]*?;\n/gm, "");
+  if (/^import /m.test(source)) throw new Error(`${name} now needs another module`);
+  writeFileSync(join(workspace, name), `// @ts-nocheck\n${source}`);
+}
+execFileSync(
+  "./node_modules/.bin/tsc",
+  [
+    "--target", "es2022",
+    "--module", "es2022",
+    "--moduleResolution", "bundler",
+    "--lib", "es2022,dom",
+    "--outDir", join(workspace, "out"),
+    ...modules.map((name) => join(workspace, name)),
+  ],
+  { stdio: "inherit" },
+);
+writeFileSync(join(workspace, "out", "package.json"), '{ "type": "module" }');
+const load = (name) => import(pathToFileURL(join(workspace, "out", name)).href);
+const { answerNotes, canTryAgain, isWorking, needsAnotherQuestion, runStatusLabel, stopReasons } =
+  await load("run-status.js");
+const { writeTargets } = await load("plan-approval.js");
+const { sheetSuggestions } = await load("suggestions.js");
+
+let failed = 0;
+
+function check(name, actual, expected) {
+  const passed = JSON.stringify(actual) === JSON.stringify(expected);
+  console.log(`${passed ? "ok  " : "FAIL"} ${name}`);
+  if (passed) return;
+  failed += 1;
+  console.log(`       expected ${JSON.stringify(expected)}`);
+  console.log(`       got      ${JSON.stringify(actual)}`);
+}
+
+const issue = (code, message, retryable = false) => ({ code, message, retryable, count: 1 });
+const run = (fields) => ({ outcome: null, warnings_summary: [], errors_summary: [], ...fields });
+
+/* ---------------- P17: the agent says what it needs ---------------- */
+
+const unclear = run({
+  status: "waiting",
+  phase: "plan_validation",
+  outcome: "clarification_required",
+  warnings_summary: [
+    issue("requirements_extraction_fallback", "Something about the pipeline."),
+    issue("planner_cannot_answer", "The sheet has no column with salaries."),
+  ],
+});
+check("an unclear question isn't waiting for approval", runStatusLabel(unclear), "Needs more detail");
+check("the user hears what is missing", stopReasons(unclear), ["The sheet has no column with salaries."]);
+check("and can ask again", needsAnotherQuestion(unclear), true);
+check(
+  "a question that stops before the plan needs more detail too",
+  runStatusLabel(run({ status: "waiting", phase: "evidence_preparation" })),
+  "Needs more detail",
+);
+
+const missing = run({
+  status: "succeeded",
+  phase: "completed",
+  outcome: "unanswerable",
+  warnings_summary: [issue("needs_more_detail", "I couldn't match this to your data: Target.")],
+});
+check("a question without an answer isn't completed", runStatusLabel(missing), "No answer found");
+check("the user hears why", stopReasons(missing), ["I couldn't match this to your data: Target."]);
+check("and can ask something else", needsAnotherQuestion(missing), true);
+
+const approval = run({ status: "waiting", phase: "approval", outcome: "plan_ready" });
+check("a plan that waits for approval says so", runStatusLabel(approval), "Waiting for approval");
+check("and needs no other question", needsAnotherQuestion(approval), false);
+check(
+  "an approved plan is in the queue",
+  runStatusLabel(run({ status: "waiting", phase: "execution", outcome: "queued_for_execution" })),
+  "Queued",
+);
+
+/* ---------------- P19: a failed run says that it failed ---------------- */
+
+const failure = run({
+  status: "failed",
+  phase: "completed",
+  outcome: "failed",
+  warnings_summary: [issue("needs_more_detail", "An older note.")],
+  errors_summary: [
+    issue("ai_service_busy", "The AI service is busy right now.", true),
+    issue("ai_service_busy", "The AI service is busy right now.", true),
+  ],
+});
+check("a failed run isn't completed", runStatusLabel(failure), "Failed");
+check("its saved error is shown once", stopReasons(failure), ["The AI service is busy right now."]);
+check("a busy service is worth another try", canTryAgain(failure), true);
+check(
+  "a wrong API key isn't",
+  canTryAgain(run({ status: "failed", errors_summary: [issue("ai_service_refused", "No.")] })),
+  false,
+);
+check("a failed run is no longer busy", isWorking(failure), false);
+check(
+  "a finished run is completed",
+  runStatusLabel(run({ status: "succeeded", phase: "completed", outcome: "completed" })),
+  "Completed",
+);
+check(
+  "only notes about the answer are shown with it",
+  answerNotes(run({
+    warnings_summary: [
+      issue("identical_rows", "2 rows are identical."),
+      issue("profile_cache_missed", "Something about the pipeline."),
+      issue("fixed_amount_per_row", "The rent was counted for every row."),
+      issue("needs_more_detail", "A reason to stop."),
+    ],
+  })),
+  ["2 rows are identical.", "The rent was counted for every row."],
+);
+check(
+  "a failed run has no answer to explain",
+  answerNotes(run({
+    status: "failed",
+    warnings_summary: [issue("total_rows_left_out", "The total row was left out.")],
+  })),
+  [],
+);
+
+/* ---------------- P13: an approval names the cells that will change ---------------- */
+
+const target = {
+  workbook_id: "workbook-1",
+  worksheet_id: "sheet-1",
+  source_range_a1: "A1:C9",
+  base_workbook_revision: 4,
+  base_snapshot_hash: "hash",
+  placement_policy: "adjacent_right",
+};
+check(
+  "a plan that only reads needs no proof that the sheet is the same",
+  writeTargets({ write_intents: [{ kind: "create_artifact", intent_id: "result" }] }),
+  [],
+);
+check(
+  "two results next to the same table are one place",
+  writeTargets({
+    write_intents: [
+      { kind: "write_workbook", intent_id: "one", target },
+      { kind: "write_workbook", intent_id: "two", target },
+    ],
+  }),
+  [target],
+);
+
+/* ---------------- P18: suggestions that fit the open sheet ---------------- */
+
+/** Dates arrive as numbers, so the page marks which cells they are in. */
+function sheet(rows, dateColumns = []) {
+  return {
+    values: rows,
+    cell_types: rows.map((row, index) =>
+      row.map((cell, column) => {
+        if (cell === null) return "blank";
+        if (index > 0 && dateColumns.includes(column)) return "date";
+        return typeof cell === "number" ? "number" : "string";
+      }),
+    ),
+  };
+}
+
+check(
+  "the names come from the sheet",
+  sheetSuggestions(sheet([
+    ["Region", "Sales", "Cost"],
+    ["North", 100, 60],
+    ["North", 130, 70],
+    ["South", 140, 90],
+  ])),
+  [
+    "Show Sales by Region",
+    "Which Region has the highest Sales?",
+    "Compare Sales and Cost by Region",
+    "Find missing values",
+  ],
+);
+check(
+  "an ID, a date and a price aren't added up, and every order is its own group",
+  sheetSuggestions(sheet(
+    [
+      ["Date", "Order ID", "Order", "Product", "Price", "Units"],
+      [45660, 1, "A-1", "Laptop", 900, 3],
+      [45661, 2, "A-2", "Phone", 500, 5],
+      [45662, 3, "A-3", "Phone", 500, 2],
+    ],
+    [0],
+  )),
+  [
+    "Show Units by Product",
+    "Which Product has the highest Units?",
+    "What is the average Units by Product?",
+    "Find missing values",
+  ],
+);
+check(
+  "an empty row above the table doesn't matter, nor does a second table",
+  sheetSuggestions(sheet([
+    [null, null, null, null, null],
+    [null, "Region", "Sales", null, "Bonus"],
+    [null, "North", 100, null, 5],
+    [null, "South", 140, null, 5],
+  ])),
+  [
+    "Show Sales by Region",
+    "Which Region has the highest Sales?",
+    "What is the average Sales by Region?",
+    "Find missing values",
+  ],
+);
+check(
+  "only numbers",
+  sheetSuggestions(sheet([["Sales"], [100], [140]])),
+  ["What is the total Sales?", "What is the average Sales?", "Find missing values"],
+);
+check(
+  "only text",
+  sheetSuggestions(sheet([["Region"], ["North"], ["North"]])),
+  ["How many rows are there for each Region?", "Find missing values"],
+);
+check("no names above the columns", sheetSuggestions(sheet([[1, 2], [3, 4]])), []);
+check("an empty sheet", sheetSuggestions(sheet([[null]])), []);
+
+if (failed > 0) {
+  console.error(`\n${failed} check(s) failed`);
+  process.exit(1);
+}
+console.log("\nThe panel says what happened, and offers questions that fit the sheet.");

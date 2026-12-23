@@ -44,6 +44,8 @@ import type {
   ExecutionView,
 } from "@/lib/data-analysis/execution/execution-types";
 import { loadPdfBuffer } from "@/lib/data-analysis/pdf/pdf-storage";
+import { writeTargets } from "@/lib/data-analysis/plan-approval";
+import { needsAnotherQuestion } from "@/lib/data-analysis/run-status";
 import type { AnalystRequestContext } from "@/lib/data-analysis/types";
 import { isPdfArtifact } from "@/lib/data-analysis/types";
 import { captureWorkbookContext } from "@/lib/data-analysis/workbook-snapshot";
@@ -141,6 +143,16 @@ export function AnalysisRunProvider({ children }: { children: ReactNode }) {
       setHistoryLoading(false);
     }
   }, [state.hydrated, state.project.id]);
+
+  /** Read what the events leave out, such as why a run stopped. */
+  const reloadRun = useCallback(async (runId: string) => {
+    try {
+      const run = await getAnalysisRun(runId);
+      setActiveRun((current) => current?.run_id === run.run_id ? run : current);
+    } catch (error) {
+      console.warn("Analysis run could not be read", error);
+    }
+  }, []);
 
   const loadPlan = useCallback(async (runId: string) => {
     try {
@@ -257,16 +269,11 @@ export function AnalysisRunProvider({ children }: { children: ReactNode }) {
                 void loadExecution(event.run_id);
               }
               if (event.event_type === "clarification_required") {
-                // The reason why the agent stopped is on the run itself.
-                void getAnalysisRun(event.run_id).then((run) =>
-                  setActiveRun((current) =>
-                    current?.run_id === run.run_id ? run : current,
-                  ),
-                );
+                void reloadRun(event.run_id);
               }
               if (event.event_type === "run_paused" || event.status && TERMINAL_RUN_STATUSES.has(event.status)) {
                 controller.abort();
-                void getAnalysisRun(event.run_id).then(setActiveRun);
+                void reloadRun(event.run_id);
                 void refreshHistory();
               }
             },
@@ -282,7 +289,7 @@ export function AnalysisRunProvider({ children }: { children: ReactNode }) {
       }
     };
     void consume();
-  }, [loadExecution, loadPlan, refreshHistory]);
+  }, [loadExecution, loadPlan, refreshHistory, reloadRun]);
 
   const openRun = useCallback(async (run: AnalysisRun) => {
     streamAbortRef.current?.abort();
@@ -317,7 +324,9 @@ export function AnalysisRunProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (activeRun || history.length === 0) return;
-    const reconnectable = history.find((run) => !TERMINAL_RUN_STATUSES.has(run.status));
+    const reconnectable = history.find(
+      (run) => !TERMINAL_RUN_STATUSES.has(run.status) && !needsAnotherQuestion(run),
+    );
     if (!reconnectable) return;
     const timer = window.setTimeout(() => void openRun(reconnectable), 0);
     return () => window.clearTimeout(timer);
@@ -434,26 +443,21 @@ export function AnalysisRunProvider({ children }: { children: ReactNode }) {
   }, [openRun, preparePdf, refreshHistory, state]);
 
   const currentWorkbookGuards = useCallback(async (): Promise<WorkbookVersionGuard[]> => {
-    if (!activePlan) return [];
+    const targets = activePlan ? writeTargets(activePlan) : [];
+    if (targets.length === 0) return [];
     const artifact = activeArtifact(state);
-    const provenance = activePlan.input_datasets.flatMap((dataset) => dataset.provenance)
-      .filter((item) => item.workbook_id && item.worksheet_id && item.range_a1);
-    const unique = new Map<string, typeof provenance[number]>();
-    provenance.forEach((item) => unique.set(`${item.workbook_id}:${item.worksheet_id}`, item));
-    if (unique.size === 0) return [];
-    if (artifact?.type !== "spreadsheet" || unique.size > 1) {
+    if (artifact?.type !== "spreadsheet" || targets.length > 1) {
       throw new Error("Open the plan's workbook before approving it.");
     }
-    const source = [...unique.values()][0];
-    const captured = await captureWorkbookContext({
-      preferredRange: source.range_a1,
+    const { context } = await captureWorkbookContext({
+      preferredRange: targets[0].source_range_a1,
       revision: artifact.workbookRevision ?? 0,
     });
     return [{
-      workbook_id: captured.context.workbook_id,
-      worksheet_id: captured.context.worksheet_id,
-      workbook_revision: captured.context.client_revision,
-      snapshot_hash: captured.context.snapshot_hash,
+      workbook_id: context.workbook_id,
+      worksheet_id: context.worksheet_id,
+      workbook_revision: context.client_revision,
+      snapshot_hash: context.snapshot_hash,
     }];
   }, [activePlan, state]);
 

@@ -3,7 +3,7 @@ from __future__ import annotations
 import gzip
 import io
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Iterable
 from uuid import NAMESPACE_URL, uuid5
 
@@ -37,6 +37,7 @@ from .artifacts import (
     ArtifactVersionService,
     CreateArtifactVersion,
 )
+from .sheet_tables import goes_on_below, total_rows
 
 
 _SAFE_IDENTIFIER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$")
@@ -122,6 +123,7 @@ class WorkbookContextService:
         workspace_id: str,
         context: SpreadsheetContext,
         active_artifact: ActiveArtifactContext | None,
+        question: str = "",
     ) -> ResolvedWorkbookContext:
         await self._validate_active_artifact(
             user_id=user_id,
@@ -170,14 +172,14 @@ class WorkbookContextService:
             else context.snapshot_artifact_version_id
         )
         assert workbook_version_id is not None
-        snapshots = _dataset_snapshots(
+        tables = _sheet_tables(
             snapshot,
             split_tables=context.selected_range is None,
             max_datasets=self._limits.max_datasets,
         )
         handles: list[DatasetHandle] = []
         dataset_artifact_version_ids: list[str] = []
-        for dataset_snapshot in snapshots:
+        for dataset_snapshot, may_belong_above in tables:
             tabular = _snapshot_to_tabular(
                 user_id=user_id,
                 workspace_id=workspace_id,
@@ -186,6 +188,8 @@ class WorkbookContextService:
                 context=context,
                 snapshot=dataset_snapshot,
                 max_columns=self._limits.max_columns,
+                question=question,
+                may_belong_above=may_belong_above,
             )
             dataset_upload = await self._upload_tabular_dataset(
                 tabular=tabular,
@@ -441,6 +445,8 @@ def _snapshot_to_tabular(
     context: SpreadsheetContext,
     snapshot: WorkbookRangeSnapshot,
     max_columns: int,
+    question: str = "",
+    may_belong_above: bool = False,
 ) -> TabularDataset:
     if snapshot.column_count > max_columns:
         raise WorkbookContextTooLargeError(
@@ -466,6 +472,13 @@ def _snapshot_to_tabular(
         if index != snapshot.header_row_index
         and (explicit_scope or index not in snapshot.hidden_rows)
     )
+    totals = total_rows(
+        snapshot,
+        included_rows,
+        column_names=headers,
+        question=question,
+    )
+    included_rows = tuple(row for row in included_rows if row not in totals)
     columns = tuple(
         DatasetColumn(
             key=f"c_{source_index + 1:04d}",
@@ -503,6 +516,8 @@ def _snapshot_to_tabular(
         hidden_columns_excluded=(
             0 if explicit_scope else len(snapshot.hidden_columns)
         ),
+        total_rows_excluded=len(totals),
+        may_belong_above=may_belong_above,
     )
     title = (
         f"{context.workbook_name} — {context.worksheet_name} "
@@ -538,65 +553,99 @@ def _snapshot_to_tabular(
     )
 
 
-def _dataset_snapshots(
+@dataclass(frozen=True, slots=True)
+class _Region:
+    row_start: int
+    row_end: int
+    column_start: int
+    column_end: int
+
+    def shares_columns_with(self, other: _Region) -> bool:
+        return (
+            self.column_start <= other.column_end
+            and other.column_start <= self.column_end
+        )
+
+
+def _sheet_tables(
     snapshot: WorkbookRangeSnapshot,
     *,
     split_tables: bool,
     max_datasets: int,
-) -> tuple[WorkbookRangeSnapshot, ...]:
-    """Split an unselected used range on fully blank row/column separators."""
+) -> tuple[tuple[WorkbookRangeSnapshot, bool], ...]:
+    """Split an unselected used range on empty rows and columns.
+
+    An empty row can also be in the middle of a table, so the rows below it go back to
+    the table if they fit. When that isn't certain, the second value is True.
+    """
 
     if not split_tables:
-        return (snapshot,)
-    occupied_rows = tuple(
-        row_index
-        for row_index in range(snapshot.row_count)
-        if any(
-            _cell_is_populated(
-                snapshot.values[row_index][column_index],
-                snapshot.formulas[row_index][column_index],
-            )
-            for column_index in range(snapshot.column_count)
+        return ((snapshot, False),)
+    regions = _regions(snapshot)
+    tables: list[tuple[_Region, WorkbookRangeSnapshot, bool]] = []
+    for region in regions:
+        part = _slice_snapshot(snapshot, region)
+        belongs_above: bool | None = False
+        position = next(
+            (
+                index
+                for index in reversed(range(len(tables)))
+                if region.shares_columns_with(tables[index][0])
+            ),
+            None,
         )
-    )
-    if not occupied_rows:
-        return (snapshot,)
-
-    regions: list[tuple[int, int, int, int]] = []
-    for row_start, row_end in _contiguous_groups(occupied_rows):
-        occupied_columns = tuple(
-            column_index
-            for column_index in range(snapshot.column_count)
-            if any(
-                _cell_is_populated(
-                    snapshot.values[row_index][column_index],
-                    snapshot.formulas[row_index][column_index],
+        if position is not None and part.header_row_index is None:
+            above, table, _ = tables[position]
+            if table.column_headers and above.column_start == region.column_start:
+                belongs_above = goes_on_below(table, part)
+            if belongs_above:
+                tables[position] = (
+                    replace(above, row_end=region.row_end),
+                    table,
+                    False,
                 )
-                for row_index in range(row_start, row_end + 1)
+                continue
+        tables.append((region, part, belongs_above is None))
+        if len(tables) > max_datasets:
+            raise WorkbookContextTooLargeError(
+                "workbook snapshot exceeds the detected dataset limit"
             )
-        )
-        for column_start, column_end in _contiguous_groups(
-            occupied_columns
-        ):
-            regions.append(
-                (row_start, row_end, column_start, column_end)
-            )
-            if len(regions) > max_datasets:
-                raise WorkbookContextTooLargeError(
-                    "workbook snapshot exceeds the detected dataset limit"
-                )
-    if len(regions) <= 1:
-        return (snapshot,)
+    if len(tables) <= 1:
+        return ((snapshot, False),)
     return tuple(
-        _slice_snapshot(
-            snapshot,
-            row_start=row_start,
-            row_end=row_end,
-            column_start=column_start,
-            column_end=column_end,
-        )
-        for row_start, row_end, column_start, column_end in regions
+        (_slice_snapshot(snapshot, region), may_belong_above)
+        for region, _, may_belong_above in tables
     )
+
+
+def _regions(snapshot: WorkbookRangeSnapshot) -> list[_Region]:
+    """Find the blocks of cells with empty rows and columns around them."""
+
+    def is_filled(row: int, column: int) -> bool:
+        return _cell_is_populated(
+            snapshot.values[row][column],
+            snapshot.formulas[row][column],
+        )
+
+    columns = range(snapshot.column_count)
+    filled_rows = tuple(
+        row
+        for row in range(snapshot.row_count)
+        if any(is_filled(row, column) for column in columns)
+    )
+    return [
+        _Region(row_start, row_end, column_start, column_end)
+        for row_start, row_end in _contiguous_groups(filled_rows)
+        for column_start, column_end in _contiguous_groups(
+            tuple(
+                column
+                for column in columns
+                if any(
+                    is_filled(row, column) for row in range(row_start, row_end + 1)
+                )
+            )
+        )
+    ]
 
 
 def _contiguous_groups(indexes: tuple[int, ...]) -> tuple[tuple[int, int], ...]:
@@ -624,12 +673,10 @@ def _cell_is_populated(value: object, formula: str | None) -> bool:
 
 def _slice_snapshot(
     snapshot: WorkbookRangeSnapshot,
-    *,
-    row_start: int,
-    row_end: int,
-    column_start: int,
-    column_end: int,
+    region: _Region,
 ) -> WorkbookRangeSnapshot:
+    row_start, row_end = region.row_start, region.row_end
+    column_start, column_end = region.column_start, region.column_end
     row_count = row_end - row_start + 1
     column_count = column_end - column_start + 1
 

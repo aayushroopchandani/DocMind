@@ -383,23 +383,28 @@ class ExecutionReadServiceTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(found.execution_id, older.execution_id)
 
-    async def test_a_pointer_into_another_run_is_discarded(self) -> None:
-        """A stale pointer must not smuggle a different run's execution out."""
+    async def test_a_reused_result_of_an_earlier_run_is_found(self) -> None:
+        """P15 in docs/known-problems.md: "Complete, Reused", but no table."""
 
-        other = await self.repository.reserve(
-            _execution(run_id=str(uuid4()), execution_key="9" * 64)
-        )
-        mine = await self.repository.reserve(
-            _execution(run_id=self.run_id, execution_key="1" * 64)
-        )
+        earlier = await self.repository.reserve(_execution(run_id=str(uuid4())))
 
         found = await self.service.get_for_run(
             user_id="user-1",
             run_id=self.run_id,
-            execution_id=other.execution_id,
+            execution_id=earlier.execution_id,
         )
 
-        self.assertEqual(found.execution_id, mine.execution_id)
+        self.assertEqual(found, earlier)
+
+    async def test_a_result_of_another_user_is_not_found(self) -> None:
+        earlier = await self.repository.reserve(_execution(run_id=str(uuid4())))
+
+        with self.assertRaises(ExecutionNotFoundError):
+            await self.service.get_for_run(
+                user_id="intruder",
+                run_id=self.run_id,
+                execution_id=earlier.execution_id,
+            )
 
     async def test_falls_back_to_the_newest_when_no_pointer_exists(self) -> None:
         newest = await self.repository.reserve(

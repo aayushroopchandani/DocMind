@@ -2,7 +2,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from ...models import AnalysisIssue, IssueCode, IssueSeverity, IssueStage
+from ...models import (
+    AnalysisIssue,
+    IssueCode,
+    IssueSeverity,
+    IssueStage,
+    ai_service_issues,
+)
 from ...models.request import AnalysisRequest
 from ...models.requirements import (
     ANALYSIS_REQUIREMENTS_VERSION,
@@ -86,10 +92,11 @@ class AnalysisRequirementsRunner:
         attempts = 0
         try:
             extraction, attempts = await self._extractor.extract(request)
-        except Exception:
+        except Exception as error:
             logger.exception("LLM requirements extraction failed")
             extraction = fallback_extraction(request)
             used_fallback = True
+            warnings.extend(ai_service_issues(error, IssueStage.REQUIREMENTS))
             warnings.append(
                 AnalysisIssue(
                     code=IssueCode.REQUIREMENTS_EXTRACTION_FALLBACK,

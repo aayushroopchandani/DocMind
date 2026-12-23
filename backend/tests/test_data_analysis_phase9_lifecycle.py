@@ -60,9 +60,11 @@ from scripts.data_analysis_agent.runtime.repositories.runs import (
 from scripts.data_analysis_agent.runtime.services.state_machine import (
     AnalysisRunStateMachine,
 )
+from scripts.data_analysis_agent.runtime.execution.service import ExecutionOutcome
 from scripts.data_analysis_agent.runtime.services.worker import (
     AnalysisWorkerConfig,
     DurableAnalysisWorker,
+    _calculation_error,
 )
 from scripts.data_analysis_agent.runtime.integration.contracts import (
     Phase7PlanningArtifacts,
@@ -290,6 +292,34 @@ class WorkerNativeExecutionTests(unittest.IsolatedAsyncioTestCase):
             events[-1].payload["code"],
             ExecutionFailureCode.INPUT_UNAVAILABLE.value,
         )
+        # The user reads this on the page. The technical reason is in the execution.
+        self.assertEqual(
+            current.errors_summary[0].message,
+            "Something changed after you asked this. Please ask it again.",
+        )
+
+    def test_a_failed_calculation_is_explained_in_plain_words(self) -> None:
+        def message(code: ExecutionFailureCode) -> str:
+            outcome = ExecutionOutcome(
+                succeeded=False,
+                execution_key="",
+                engine_version="",
+                semantics_version="",
+                isolation="",
+                failure_code=code,
+                failure_message="the reason",
+            )
+            return _calculation_error(outcome).message
+
+        for code in ExecutionFailureCode:
+            with self.subTest(code):
+                if code is ExecutionFailureCode.SCHEMA_MISMATCH:
+                    # This one names the column with a value that can't be read.
+                    self.assertEqual(message(code), "the reason")
+                else:
+                    self.assertNotIn("the reason", message(code))
+        self.assertIn("too long", message(ExecutionFailureCode.TIMEOUT))
+        self.assertIn("Ask for totals", message(ExecutionFailureCode.ROW_LIMIT_EXCEEDED))
 
     async def test_a_published_execution_is_recorded_on_the_run(self) -> None:
         """The read API resolves an execution from a run, so the run must
@@ -404,6 +434,7 @@ class ApprovalAdmissionLifecycleTests(unittest.IsolatedAsyncioTestCase):
         clock = _Clock()
         run_store = MongoAnalysisRunStore(database)
         state_machine = AnalysisRunStateMachine(run_store, clock=clock)
+        self.state_machine = state_machine
         repository = MongoAnalysisPlanRepository(database, capabilities=capabilities)
         context = _context(capabilities=capabilities)
         plan = _approval_plan(context)
@@ -502,6 +533,42 @@ class ApprovalAdmissionLifecycleTests(unittest.IsolatedAsyncioTestCase):
             1,
         )
         self.assertTrue(events[-1].payload["queued_for_execution"])
+
+    async def test_a_worker_with_an_engine_picks_up_an_approved_plan(self) -> None:
+        """P14 in docs/known-problems.md: these runs waited until they expired."""
+
+        _, run, _ = await self._approve(NATIVE_ENGINE_READY)
+
+        # A worker that can't calculate has nothing to do here.
+        self.assertEqual(await self.state_machine.list_recoverable_runs(limit=10), ())
+        (waiting,) = await self.state_machine.list_recoverable_runs(
+            limit=10,
+            include_queued=True,
+        )
+        claimed = await self.state_machine.claim_execution(
+            user_id=_USER_ID,
+            run_id=waiting.run_id,
+            worker_id="worker-1",
+            lease_seconds=60,
+        )
+
+        self.assertEqual(waiting.run_id, run.run_id)
+        self.assertEqual(claimed.run.status, AnalysisRunStatus.ACTIVE)
+        self.assertEqual(claimed.run.phase, AnalysisRunPhase.EXECUTION)
+        # The approved plan is still the one that will be calculated.
+        self.assertEqual(claimed.run.current_plan_hash, run.current_plan_hash)
+
+    async def test_an_approved_edit_is_not_queued_if_nothing_can_apply_it(
+        self,
+    ) -> None:
+        """P14: its result would have nowhere to go, so the run would wait forever."""
+
+        _, run, _ = await self._approve(
+            NATIVE_ENGINE_READY.model_copy(update={"workbook_patches_ready": False})
+        )
+
+        self.assertEqual(run.status, AnalysisRunStatus.SUCCEEDED)
+        self.assertEqual(run.outcome, AnalysisRunOutcome.PLAN_READY)
 
 
 if __name__ == "__main__":  # pragma: no cover

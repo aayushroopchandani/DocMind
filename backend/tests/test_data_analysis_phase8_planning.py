@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import unittest
 from datetime import datetime, timezone
 from types import SimpleNamespace
@@ -61,6 +62,7 @@ from scripts.data_analysis_agent.runtime.models.runs import (
     AnalysisRunPhase,
     AnalysisRunStatus,
     RunApprovalStatus,
+    TokenUsage,
 )
 from scripts.data_analysis_agent.runtime.integration.contracts import (
     Phase7PlanningArtifacts,
@@ -77,7 +79,10 @@ from scripts.data_analysis_agent.runtime.planning.contracts import (
     ExecutorCapabilities,
     PlanResourcePolicy,
     PlanningOutcome,
+    PlanValidationIssue,
+    PlanValidationLayer,
     PlanValidationReport,
+    PlanValidationSeverity,
     PlanningExecutionResult,
     PlanningProgress,
 )
@@ -88,6 +93,7 @@ from scripts.data_analysis_agent.runtime.planning.planner import (
 )
 from scripts.data_analysis_agent.runtime.planning.service import (
     AnalysisPlanningService,
+    _clarification,
     _draft as _service_draft,
 )
 from scripts.data_analysis_agent.runtime.planning.validation import (
@@ -189,9 +195,12 @@ def _requirements() -> AnalysisRequirements:
     )
 
 
-# A deployment where Phase 9.4's native engine is installed. Approval and
-# planning queue work here instead of completing the run at plan_ready.
-NATIVE_ENGINE_READY = ExecutorCapabilities(native_execution_ready=True)
+# A deployment with an engine that calculates and a page that can apply an edit.
+# Approval and planning queue work here instead of completing the run at plan_ready.
+NATIVE_ENGINE_READY = ExecutorCapabilities(
+    native_execution_ready=True,
+    workbook_patches_ready=True,
+)
 
 
 def _context(
@@ -810,6 +819,18 @@ class Phase8PlanningServiceTests(unittest.IsolatedAsyncioTestCase):
         step = payload["steps"][0]
         step["estimate"]["rows_scanned"] = "100.0"
         step["estimate"]["output_rows"] = "unknown"
+        # Gemini really does these now and then, and the whole plan was refused.
+        step[" estimate"] = step.pop("estimate")
+        step["predicate"]["left"] = {
+            "kind": "binary",
+            "operator": "subtract",
+            "left": step["predicate"]["left"],
+            "right": {"kind": "literal", "value": 1, "data_type": "integer"},
+            "zero_division": "null",
+        }
+        payload["expected_artifacts"] = [
+            {"alias": "result", "kind": "dataset", "source_alias": "result"}
+        ]
         target = payload["write_intents"][0]["target"]
         target["workbook_revision"] = str(target.pop("base_workbook_revision"))
         planner = TypedAnalysisPlanner(
@@ -823,10 +844,70 @@ class Phase8PlanningServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(proposal.steps[0].estimate.rows_scanned, 100)
         self.assertIsNone(proposal.steps[0].estimate.output_rows)
         self.assertEqual(proposal.steps[0].predicate.kind, "compare")
+        self.assertEqual(proposal.expected_artifacts[0].title, "Result")
         self.assertEqual(
             proposal.write_intents[0].target.base_workbook_revision,
             12,
         )
+
+    async def test_typed_planner_reads_a_line_with_a_stray_dash(self) -> None:
+        expected = _proposal()
+        text = json.dumps(expected.model_dump(mode="json"), indent=2)
+        for slip in ('-  "estimate":', "-estimate:"):
+            with self.subTest(slip):
+                raw = SimpleNamespace(content=text.replace('"estimate":', slip))
+                planner = TypedAnalysisPlanner(
+                    _Generator({"parsed": None, "raw": raw, "parsing_error": None})
+                )
+
+                self.assertEqual(
+                    (await planner.propose(_context())).proposal,
+                    expected,
+                )
+
+    async def test_a_new_column_can_be_read_from_the_steps_own_schema(self) -> None:
+        added = {"key": "source", "label": "Source", "data_type": "string"}
+        payload = _proposal(with_write=False).model_dump(mode="json")
+        payload["steps"] = [
+            {
+                "kind": "derive_column",
+                "step_id": "add_source",
+                "executor": "native",
+                "input_alias": "input_1",
+                "output_alias": "with_source",
+                "expression": {
+                    "kind": "literal",
+                    "value": "Amazon report",
+                    "data_type": "string",
+                },
+                # Gemini sometimes leaves out output_column and only names it here.
+                "expected_schema": [
+                    *payload["steps"][0]["expected_schema"],
+                    added,
+                ],
+            }
+        ]
+        planner = TypedAnalysisPlanner(
+            _Generator({"parsed": payload, "raw": None, "parsing_error": None})
+        )
+
+        (step,) = (await planner.propose(_context())).proposal.steps
+
+        self.assertEqual(step.output_column.key, "source")
+
+    async def test_a_mistake_in_a_write_that_is_never_made_is_harmless(self) -> None:
+        payload = _proposal().model_dump(mode="json")
+        payload["write_intents"][0]["target"]["placement_policy"] = "wherever"
+        planner = TypedAnalysisPlanner(
+            _Generator({"parsed": payload, "raw": None, "parsing_error": None})
+        )
+
+        for mode in (AnalysisMode.ASK, AnalysisMode.ANALYSE):
+            with self.subTest(mode.value):
+                invocation = await planner.propose(_context(mode=mode))
+                self.assertEqual(invocation.proposal.write_intents, ())
+        with self.assertRaises(PlannerOutputError):
+            await planner.propose(_context(mode=AnalysisMode.EDIT))
 
     async def test_typed_planner_normalizes_generated_column_labels_to_keys(
         self,
@@ -990,6 +1071,43 @@ class Phase8PlanningServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(result.plan)
         self.assertEqual(planner.propose_calls, 1)
         self.assertEqual(planner.repair_calls, 1)
+        # P17 in docs/known-problems.md: what was wrong with the plan means nothing to
+        # the user, but an example with their own columns does.
+        self.assertEqual(
+            [(warning.code, warning.message) for warning in result.warnings],
+            [
+                (
+                    "needs_more_detail",
+                    "I couldn't turn this question into a calculation. Try again with "
+                    "the names of the columns, for example: Show total Revenue by "
+                    "Company",
+                )
+            ],
+        )
+
+    def test_the_user_hears_that_something_is_not_built_yet(self) -> None:
+        """P17: other words don't help if the agent can't make a forecast."""
+
+        report = PlanValidationReport(
+            issues=(
+                PlanValidationIssue(
+                    code="capability_not_available",
+                    layer=PlanValidationLayer.EXECUTION_POLICY,
+                    severity=PlanValidationSeverity.ERROR,
+                    message="executor 'python' is not available",
+                    path="steps[0]",
+                ),
+            )
+        )
+
+        result = _clarification(_context(), [report], TokenUsage(), {})
+
+        self.assertEqual(
+            result.clarification,
+            "This needs something that isn't built yet, such as a forecast or machine "
+            "learning. Ask for a table instead, for example: Show total Revenue by "
+            "Company",
+        )
 
     async def test_persisted_matching_plan_skips_llm(self) -> None:
         context = _context()

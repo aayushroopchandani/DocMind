@@ -27,7 +27,6 @@ from ..models.plans import (
     step_input_aliases,
 )
 from ..models.expressions import map_expression_columns
-from ..models.runs import AnalysisMode
 from .context import PlanningContext
 
 
@@ -138,7 +137,11 @@ def canonicalize_proposal(
             "steps": tuple(steps),
             "write_intents": _canonical_write_intents(
                 context,
-                _allowed_write_intents(context.mode, proposal.write_intents),
+                tuple(
+                    intent
+                    for intent in proposal.write_intents
+                    if context.makes_write(intent.kind)
+                ),
             ),
         }
     )
@@ -485,29 +488,6 @@ def _may_be_blank(column: PlanColumn) -> PlanColumn:
     """
 
     return column.model_copy(update={"nullable": True})
-
-
-def _allowed_write_intents(
-    mode: AnalysisMode,
-    intents: tuple[PlanWriteIntent, ...],
-) -> tuple[PlanWriteIntent, ...]:
-    """Leave out the writes that the chosen mode never makes.
-
-    Models often add "write this to the sheet" to a plan that is otherwise right.
-    Refusing that plan would throw the answer away, and nothing gets written either
-    way. Don't mention it in the plan's `assumptions`: with more than two of those,
-    a plan has to wait for approval.
-    """
-
-    if mode is AnalysisMode.ASK:
-        return ()
-    if mode is AnalysisMode.ANALYSE:
-        return tuple(
-            intent
-            for intent in intents
-            if not isinstance(intent, WorkbookWriteIntent)
-        )
-    return intents
 
 
 def _canonical_write_intents(

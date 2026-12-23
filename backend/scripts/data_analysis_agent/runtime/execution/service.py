@@ -23,7 +23,11 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from ..models.capabilities import ExecutorCapabilities
-from ..models.executions import AnalysisExecution, ResultArtifacts
+from ..models.executions import (
+    AnalysisExecution,
+    ExecutionStatus,
+    ResultArtifacts,
+)
 from ..models.plans import AnalysisPlan, PlanColumn, WorkbookWriteIntent
 from .admission import (
     AdmissionDecision,
@@ -39,8 +43,8 @@ from .contracts import (
     NativeRecipe,
     StepMetrics,
 )
-from .dag import RecipeCompilationError, compile_recipe
-from .idempotency import execution_key
+from .dag import CompiledRecipe, RecipeCompilationError, compile_recipe
+from .idempotency import execution_key, execution_key_for_run
 from .inputs import InputResolutionError, NormalizedInputResolver
 from .native import staging
 from .native.backend import (
@@ -166,13 +170,15 @@ class NativeExecutionService:
         # rather than starting a second one.
         execution = None
         if self._publisher is not None:
-            execution = await self._publisher.reserve(
-                plan=plan,
-                recipe_plan=recipe_plan,
-                execution_key=key,
-                engine_version=engine_version(),
-                semantics_version=NATIVE_SEMANTICS_VERSION,
-            )
+            execution = await self._reserve(plan, recipe_plan, key)
+            if (
+                execution.run_id != plan.run_id
+                and execution.status is ExecutionStatus.RUNNING
+            ):
+                # Another question is calculating the same thing right now. Taking
+                # over its record would make that one fail, so use a separate one.
+                key = execution_key_for_run(key, plan.run_id)
+                execution = await self._reserve(plan, recipe_plan, key)
             if cached_outcome(execution):
                 return self._from_record(execution, key)
             execution = await self._publisher.start(
@@ -281,6 +287,21 @@ class NativeExecutionService:
             )
         finally:
             shutil.rmtree(directory, ignore_errors=True)
+
+    async def _reserve(
+        self,
+        plan: AnalysisPlan,
+        recipe_plan: CompiledRecipe,
+        key: str,
+    ) -> AnalysisExecution:
+        assert self._publisher is not None
+        return await self._publisher.reserve(
+            plan=plan,
+            recipe_plan=recipe_plan,
+            execution_key=key,
+            engine_version=engine_version(),
+            semantics_version=NATIVE_SEMANTICS_VERSION,
+        )
 
     @staticmethod
     async def _report_steps(

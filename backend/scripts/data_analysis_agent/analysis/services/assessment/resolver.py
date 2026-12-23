@@ -10,6 +10,8 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_openai import ChatOpenAI
 from pydantic import BaseModel, ConfigDict, Field
 
+from config.settings import settings
+from scripts.data_analysis_agent.ai_service import ask_model
 from scripts.data_analysis_agent.runtime.models.privacy import AnalysisPrivacyMode
 from scripts.data_analysis_agent.runtime.privacy import (
     PrivacyGateway,
@@ -71,7 +73,7 @@ class AsyncAmbiguityGenerator(Protocol):
 def ambiguity_model_name() -> str:
     return os.getenv(
         "DATA_ANALYSIS_AMBIGUITY_MODEL",
-        "google/gemini-2.5-flash-lite",
+        settings.main_llm_model,
     )
 
 
@@ -178,16 +180,18 @@ class AmbiguityResolver:
             model=self.model,
             prompt_version=AMBIGUITY_PROMPT_VERSION,
         ):
-            response = await generator.ainvoke(
-                [
-                    SystemMessage(content=AMBIGUITY_SYSTEM_PROMPT),
-                    HumanMessage(
-                        content=json.dumps(
-                            {"tables": tables, "pairs": pairs},
-                            ensure_ascii=False,
-                        )
-                    ),
-                ]
+            response = await ask_model(
+                lambda: generator.ainvoke(
+                    [
+                        SystemMessage(content=AMBIGUITY_SYSTEM_PROMPT),
+                        HumanMessage(
+                            content=json.dumps(
+                                {"tables": tables, "pairs": pairs},
+                                ensure_ascii=False,
+                            )
+                        ),
+                    ]
+                )
             )
         parsed = (
             response

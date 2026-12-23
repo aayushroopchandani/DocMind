@@ -7,10 +7,15 @@ from typing import Any
 
 from pydantic import ValidationError
 
+from scripts.data_analysis_agent.ai_service import (
+    AI_SERVICE_BUSY,
+    AI_SERVICE_REFUSED,
+)
 from scripts.data_analysis_agent.analysis.models import (
     AnalysisIssue,
     AnalysisRequirements,
     AugmentedEvidence,
+    CoverageStatus,
     DatasetProfiles,
     EvidenceAssessment,
     EvidencePackage,
@@ -25,6 +30,7 @@ from scripts.data_analysis_agent.analysis.state import (
     create_analysis_state,
 )
 from scripts.data_analysis_agent.runtime.models import (
+    NEEDS_MORE_DETAIL,
     AnalysisEventType,
     AnalysisRun,
     AnalysisRunOutcome,
@@ -36,6 +42,7 @@ from scripts.data_analysis_agent.runtime.models import (
     MongoDatasetStorage,
     PdfTableLocator,
     RunIssueSummary,
+    SpreadsheetRangeLocator,
     TokenUsage,
 )
 from scripts.data_analysis_agent.runtime.observability import (
@@ -55,6 +62,9 @@ from .contracts import (
     Phase7ProgressReporter,
     StreamingAnalysisGraph,
 )
+
+
+_COULD_NOT_READ = "Something went wrong while reading your data."
 
 
 async def _never_cancelled() -> bool:
@@ -103,6 +113,71 @@ def _issue_summaries(values: object) -> tuple[RunIssueSummary, ...]:
         )
         for (code, message, retryable), count in sorted(counts.items())
     )[:100]
+
+
+def _sheet_notes(handles: Sequence[DatasetHandle]) -> list[RunIssueSummary]:
+    """Say which rows of the sheet don't count, because that changes every total."""
+
+    notes = []
+    for handle in handles:
+        locator = handle.locator
+        if not isinstance(locator, SpreadsheetRangeLocator):
+            continue
+        cells = locator.range_a1.split("!")[-1]
+        if count := locator.total_rows_excluded:
+            what = "The total row" if count == 1 else f"{count:,} total rows"
+            verb = "was" if count == 1 else "were"
+            notes.append(
+                RunIssueSummary(
+                    code="total_rows_left_out",
+                    message=f"{what} in {cells} {verb} left out, so that nothing "
+                    "counts twice.",
+                )
+            )
+        if locator.may_belong_above:
+            notes.append(
+                RunIssueSummary(
+                    code="rows_below_empty_row",
+                    message=f"The rows in {cells} come after an empty row and have no "
+                    "column names, so they may be missing from this answer.",
+                )
+            )
+    return notes
+
+
+def _what_is_missing(final_state: Mapping[str, Any]) -> RunIssueSummary:
+    """Say which parts of the question couldn't be matched to the data."""
+
+    assessment = _artifact(EvidenceAssessment, final_state["evidence_assessment"])
+    found = {
+        item.requirement_id
+        for item in assessment.coverage
+        if item.status == CoverageStatus.SUPPORTED
+    }
+    try:
+        requirements = _artifact(
+            AnalysisRequirements,
+            final_state.get("analysis_requirements"),
+        ).requirements
+    except ValidationError:
+        requirements = ()
+    names = ", ".join(
+        dict.fromkeys(
+            item.name
+            for item in requirements
+            if item.required and item.requirement_id not in found
+        )
+    )
+    return RunIssueSummary(
+        code=NEEDS_MORE_DETAIL,
+        message=(
+            f"I couldn't match this to your data for certain: {names[:300]}. Use the "
+            "names from the document or sheet, or ask about something else in it."
+            if names
+            else "I couldn't tell what to calculate. Name the numbers you want to see, "
+            "and what to group them by."
+        ),
+    )
 
 
 def _system_error(
@@ -498,7 +573,6 @@ class Phase7AnalysisAdapter:
                 return self._failed_result(
                     final_state=final_state,
                     code="phase7_graph_execution_failed",
-                    message="The evidence-preparation pipeline could not complete.",
                     retryable=True,
                 )
             await self._raise_if_cancelled(selected_cancellation)
@@ -506,7 +580,6 @@ class Phase7AnalysisAdapter:
                 return self._failed_result(
                     final_state=final_state,
                     code="phase7_invalid_graph_update",
-                    message="The evidence-preparation pipeline returned invalid state.",
                     retryable=False,
                 )
             final_state = update
@@ -516,12 +589,16 @@ class Phase7AnalysisAdapter:
                 return self._failed_result(
                     final_state=final_state,
                     code="phase7_invalid_graph_state",
-                    message="The evidence-preparation pipeline returned invalid state.",
                     retryable=False,
                 )
 
         await self._raise_if_cancelled(selected_cancellation)
-        return self._map_result(final_state, run=run)
+        result = self._map_result(final_state, run=run)
+        if result.outcome != AnalysisRunOutcome.DATASETS_PREPARED:
+            return result
+        return result.model_copy(
+            update={"warnings": (*_sheet_notes(pinned), *result.warnings)[:100]}
+        )
 
     @staticmethod
     def _validate_inputs(
@@ -579,7 +656,6 @@ class Phase7AnalysisAdapter:
             return self._failed_result(
                 final_state=None,
                 code="phase7_empty_graph_result",
-                message="The evidence-preparation pipeline produced no result.",
                 retryable=True,
             )
         try:
@@ -588,7 +664,6 @@ class Phase7AnalysisAdapter:
             return self._failed_result(
                 final_state=final_state,
                 code="phase7_invalid_final_phase",
-                message="The evidence-preparation pipeline ended in an invalid state.",
                 retryable=False,
             )
 
@@ -622,14 +697,12 @@ class Phase7AnalysisAdapter:
                 return self._failed_result(
                     final_state=final_state,
                     code="phase7_invalid_normalization_result",
-                    message="Prepared dataset references could not be validated.",
                     retryable=False,
                 )
             if not artifact.can_analyze:
                 return self._failed_result(
                     final_state=final_state,
                     code="phase7_normalization_incomplete",
-                    message="Dataset normalization did not complete successfully.",
                     retryable=False,
                 )
             return Phase7ExecutionResult(
@@ -675,7 +748,6 @@ class Phase7AnalysisAdapter:
             return self._failed_result(
                 final_state=final_state,
                 code="phase7_pipeline_failed",
-                message="The evidence-preparation pipeline could not complete.",
                 retryable=any(item.retryable for item in errors),
             )
 
@@ -688,27 +760,38 @@ class Phase7AnalysisAdapter:
                 ).decision
             except ValidationError:
                 decision = None
-            if decision == ReadinessDecision.NEEDS_CLARIFICATION:
-                return Phase7ExecutionResult(
-                    outcome=AnalysisRunOutcome.CLARIFICATION_REQUIRED,
-                    graph_phase=graph_phase,
-                    warnings=warnings,
-                    errors=errors,
+            if decision in {
+                ReadinessDecision.NEEDS_CLARIFICATION,
+                ReadinessDecision.UNANSWERABLE,
+            }:
+                no_help_from_ai = tuple(
+                    item
+                    for item in warnings
+                    if item.code in {AI_SERVICE_BUSY, AI_SERVICE_REFUSED}
                 )
-            if decision == ReadinessDecision.UNANSWERABLE:
+                if no_help_from_ai:
+                    # What the question needs was only a guess, so it isn't the
+                    # question that has to change.
+                    return Phase7ExecutionResult(
+                        outcome=AnalysisRunOutcome.FAILED,
+                        graph_phase=graph_phase,
+                        warnings=warnings,
+                        errors=no_help_from_ai[:1],
+                    )
                 return Phase7ExecutionResult(
-                    outcome=AnalysisRunOutcome.UNANSWERABLE,
+                    outcome=(
+                        AnalysisRunOutcome.UNANSWERABLE
+                        if decision == ReadinessDecision.UNANSWERABLE
+                        else AnalysisRunOutcome.CLARIFICATION_REQUIRED
+                    ),
                     graph_phase=graph_phase,
-                    warnings=warnings,
+                    warnings=(_what_is_missing(final_state), *warnings)[:100],
                     errors=errors,
                 )
         return self._failed_result(
             final_state=final_state,
             code="phase7_incomplete_graph_result",
-            message=(
-                "The evidence-preparation pipeline stopped without a supported "
-                "final decision."
-            ),
+            message="I couldn't find an answer to this in your document or sheet.",
             retryable=False,
         )
 
@@ -717,8 +800,8 @@ class Phase7AnalysisAdapter:
         *,
         final_state: Mapping[str, Any] | None,
         code: str,
-        message: str,
         retryable: bool,
+        message: str = _COULD_NOT_READ,
     ) -> Phase7ExecutionResult:
         try:
             graph_phase = (
@@ -731,11 +814,16 @@ class Phase7AnalysisAdapter:
         warnings = _issue_summaries(
             final_state.get("warnings") if final_state is not None else None
         )
-        errors = list(
-            _issue_summaries(
+        # The user reads these on the page, so they are in plain words. The codes and
+        # the log still say what exactly failed.
+        errors = [
+            error
+            if error.code in {AI_SERVICE_BUSY, AI_SERVICE_REFUSED}
+            else error.model_copy(update={"message": _COULD_NOT_READ})
+            for error in _issue_summaries(
                 final_state.get("errors") if final_state is not None else None
             )
-        )
+        ]
         if not errors:
             errors.append(
                 _system_error(

@@ -78,6 +78,12 @@ class ExecutorCapabilities(BaseModel):
             raise ValueError("native_spreadsheet_v1 must support Plan Schema 2.0")
         return self
 
+    @property
+    def results_stay_out_of_the_sheet(self) -> bool:
+        """Whether Edit mode can calculate a result, but not put it in the sheet yet."""
+
+        return self.native_execution_ready and not self.workbook_patches_ready
+
     def supports_plan_version(self, plan_version: str) -> bool:
         return plan_version in self.supported_plan_schema_versions
 

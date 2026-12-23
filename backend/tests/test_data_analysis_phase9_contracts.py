@@ -459,6 +459,27 @@ class SharedTypeSystemTests(unittest.TestCase):
         self.assertEqual(result.data_type, PlanDataType.CURRENCY)
         self.assertEqual(result.unit, "USD")
 
+    def test_a_percentage_that_was_rounded_to_zero_is_refused(self) -> None:
+        """Gemini wrote a tax of 20% as 0, and the answer left the tax out."""
+
+        sales = PlanColumn(key="sales", label="Sales", data_type=PlanDataType.INTEGER)
+        for value, data_type, codes in (
+            (0.2, "number", []),
+            (0, "integer", ["expression_multiplies_by_zero"]),
+        ):
+            with self.subTest(value):
+                _result, problems = validate_expression(
+                    BinaryExpression(
+                        operator="multiply",
+                        left=ColumnExpression(column_key="sales"),
+                        right=LiteralExpression(value=value, data_type=data_type),
+                    ),
+                    schema={"sales": sales},
+                    path="expression",
+                )
+
+                self.assertEqual([problem.code for problem in problems], codes)
+
 
 class LegacyStepResolutionTests(unittest.TestCase):
     """v1 shapes must resolve to the legacy models, never to v2 ones."""

@@ -96,7 +96,9 @@ function StepBar({
 
 export function ExecutionProgressCard({ progress, execution }: Props) {
   const { stage } = progress;
-  if (stage === null) return null;
+  // A run can also fail before the calculation. The status card says why it failed.
+  const started = stage !== null && (stage !== "failed" || progress.stepCount !== null);
+  if (!started) return null;
 
   const active = ACTIVE_STAGES.has(stage);
   const shape = describeResultShape(
@@ -159,19 +161,6 @@ export function ExecutionProgressCard({ progress, execution }: Props) {
             failed={stage === "failed"}
           />
         </>
-      ) : null}
-
-      {progress.failure ? (
-        <div className="mt-2.5 rounded-md border border-destructive/30 bg-destructive/10 p-2">
-          <p className="text-[11px] font-medium text-destructive">
-            {progress.failure.code.replaceAll("_", " ")}
-          </p>
-          {progress.failure.message ? (
-            <p className="mt-0.5 text-[11px] leading-relaxed text-muted-foreground">
-              {progress.failure.message}
-            </p>
-          ) : null}
-        </div>
       ) : null}
 
       {!active && stage !== "failed" && shape ? (

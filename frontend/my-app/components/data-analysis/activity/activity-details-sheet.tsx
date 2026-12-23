@@ -11,6 +11,7 @@ import {
   SheetTitle,
 } from "@/components/ui/sheet";
 import { describeExecutionEvent } from "@/lib/data-analysis/execution/execution-events";
+import { runStatusLabel } from "@/lib/data-analysis/run-status";
 import { useAnalysisRuns } from "@/components/data-analysis/analysis-run-provider";
 import { useWorkspace } from "@/components/data-analysis/workspace-provider";
 
@@ -37,9 +38,7 @@ export function ActivityDetailsSheet() {
             {run ? (
               <>
                 <p className="text-xs font-medium text-foreground">{run.prompt}</p>
-                <p className="mt-1 text-xs capitalize text-muted-foreground">
-                  {run.status} · {run.phase.replaceAll("_", " ")}
-                </p>
+                <p className="mt-1 text-xs text-muted-foreground">{runStatusLabel(run)}</p>
                 <p className="mt-2 font-mono text-[10px] text-muted-foreground">{run.run_id}</p>
                 <div className="mt-3 flex flex-wrap gap-1.5">
                   {canPause ? (

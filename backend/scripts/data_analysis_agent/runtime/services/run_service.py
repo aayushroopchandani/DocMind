@@ -273,6 +273,7 @@ class AnalysisRunService:
                 workspace_id=request.workspace_id,
                 context=context,
                 active_artifact=request.active_artifact,
+                question=request.prompt,
             )
         except Exception as exc:
             permanent_error = _permanent_input_error(exc)
@@ -561,13 +562,13 @@ def _permanent_input_error(error: Exception) -> RunIssueSummary | None:
     if any(isinstance(item, WorkbookContextTooLargeError) for item in chain):
         return RunIssueSummary(
             code="input_context_too_large",
-            message="The spreadsheet input exceeds the supported size limits.",
+            message="This sheet is too big. Select the cells you need and ask again.",
             retryable=False,
         )
     if any(isinstance(item, ArtifactValidationError) for item in chain):
         return RunIssueSummary(
             code="input_artifact_invalid",
-            message="The spreadsheet artifact is invalid or unsupported.",
+            message="This sheet couldn't be read.",
             retryable=False,
         )
     if any(
@@ -584,7 +585,7 @@ def _permanent_input_error(error: Exception) -> RunIssueSummary | None:
     ):
         return RunIssueSummary(
             code="input_artifact_conflict",
-            message="The spreadsheet artifact conflicts with immutable input metadata.",
+            message="This sheet couldn't be saved for the analysis. Please ask again.",
             retryable=False,
         )
     if any(
@@ -604,7 +605,7 @@ def _permanent_input_error(error: Exception) -> RunIssueSummary | None:
     ):
         return RunIssueSummary(
             code="input_artifact_unavailable",
-            message="The referenced spreadsheet artifact is unavailable.",
+            message="The saved copy of this sheet is gone. Please ask again.",
             retryable=False,
         )
 
@@ -638,16 +639,13 @@ def _permanent_input_error(error: Exception) -> RunIssueSummary | None:
     if any(isinstance(item, WorkbookContextError) for item in chain):
         return RunIssueSummary(
             code="input_context_invalid",
-            message=(
-                "The spreadsheet input is invalid or no longer matches "
-                "the selected workbook."
-            ),
+            message="This sheet couldn't be read, or it changed. Please ask again.",
             retryable=False,
         )
     if any(isinstance(item, ValueError) for item in chain):
         return RunIssueSummary(
             code="input_context_invalid",
-            message="The spreadsheet input could not be validated.",
+            message="This sheet couldn't be read.",
             retryable=False,
         )
     # Unknown failures are conservatively resumable and remain bounded by the

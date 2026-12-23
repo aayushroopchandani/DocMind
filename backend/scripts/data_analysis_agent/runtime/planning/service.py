@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+from collections.abc import Collection
 from datetime import datetime, timezone
 from textwrap import shorten
 from typing import Protocol
 
+from scripts.data_analysis_agent.ai_service import AI_SERVICE_REFUSED
 from scripts.data_analysis_agent.analysis.models.preparation import (
     NormalizationResult,
 )
@@ -15,18 +17,29 @@ from scripts.data_analysis_agent.analysis.models.requirements import (
 from ..execution.admission import evaluate_admission, plan_contract_mismatch
 from ..models.datasets import DatasetHandle
 from ..models.events import AnalysisEventType
+from ..models.expressions import (
+    BinaryExpression,
+    ColumnExpression,
+    Expression,
+    LiteralExpression,
+)
 from ..models.plans import (
+    AggregateStep,
     AnalysisPlan,
     AnalysisPlanDraft,
     AnalysisPlanStatus,
+    DeriveColumnStep,
     FinalPatchApprovalCommand,
     FinalPatchProposal,
     PlanApprovalCommand,
     PlanApprovalStatus,
+    PlanDataType,
     PlanDiagnostics,
+    PlanInputDataset,
     PlanProposal,
 )
 from ..models.runs import (
+    NEEDS_MORE_DETAIL,
     AnalysisMode,
     AnalysisRun,
     AnalysisRunPhase,
@@ -35,6 +48,7 @@ from ..models.runs import (
     TokenUsage,
 )
 from ..models.privacy import PrivacySummary
+from ..observability.logging import get_analysis_logger
 from ..observability.tokens import merge_stage_maps
 from ..repositories.plans import (
     AnalysisPlanConflictError,
@@ -56,12 +70,19 @@ from .contracts import (
 )
 from .planner import (
     CANNOT_ANSWER,
+    NO_REPLY,
     AnalysisPlanner,
     PlannerInvocation,
     PlannerOutputError,
     TypedAnalysisPlanner,
 )
+from .type_system import NUMERIC_TYPES
 from .validation import AnalysisPlanValidator, derive_approval_policy
+
+
+logger = get_analysis_logger(__name__)
+
+_FIXED_AMOUNT_PER_ROW = "fixed_amount_per_row"
 
 
 class AnalysisRunStateReader(Protocol):
@@ -110,10 +131,11 @@ class AnalysisPlanningService:
                 profiles=profiles,
                 normalization=normalization,
             )
-        except PlanningContextError as exc:
+        except PlanningContextError:
+            logger.exception("The planner's input is invalid")
             return _failed(
                 code="planning_context_invalid",
-                message=str(exc),
+                message="Something went wrong while preparing the calculation.",
                 retryable=False,
             )
 
@@ -216,15 +238,17 @@ class AnalysisPlanningService:
                 context=context,
                 conflicting_write_targets=conflicting_targets,
             )
+            if report.valid and _counts_a_fixed_amount_per_row(draft):
+                report = _fixed_amount_report()
         except PlannerOutputError as exc:
             failed_usages.append(exc.token_usage)
             if exc.stage_usage is not None:
                 failed_stages.append(exc.stage_usage)
-            if exc.code == "planner_unavailable":
+            if exc.code in NO_REPLY:
                 return _failed(
                     code=exc.code,
                     message=str(exc),
-                    retryable=True,
+                    retryable=exc.code != AI_SERVICE_REFUSED,
                     token_usage=_sum_usage(invocations, failed_usages),
                     token_usage_by_stage=_stage_usage(
                         invocations,
@@ -243,6 +267,7 @@ class AnalysisPlanningService:
             await _emit_validation_failed(progress, report, attempt=1)
             if not report.repairable:
                 return _clarification(
+                    context,
                     reports,
                     _sum_usage(invocations, failed_usages),
                     _stage_usage(invocations, failed_stages),
@@ -288,11 +313,11 @@ class AnalysisPlanningService:
                 failed_usages.append(exc.token_usage)
                 if exc.stage_usage is not None:
                     failed_stages.append(exc.stage_usage)
-                if exc.code == "planner_unavailable":
+                if exc.code in NO_REPLY:
                     return _failed(
                         code=exc.code,
                         message=str(exc),
-                        retryable=True,
+                        retryable=exc.code != AI_SERVICE_REFUSED,
                         token_usage=_sum_usage(invocations, failed_usages),
                         token_usage_by_stage=_stage_usage(
                             invocations,
@@ -313,6 +338,7 @@ class AnalysisPlanningService:
 
         if not report.valid or draft is None:
             return _clarification(
+                context,
                 reports,
                 _sum_usage(invocations, failed_usages),
                 _stage_usage(invocations, failed_stages),
@@ -364,6 +390,7 @@ class AnalysisPlanningService:
                 attempt=len(reports),
             )
             return _clarification(
+                context,
                 reports,
                 _sum_usage(invocations, failed_usages),
                 _stage_usage(invocations, failed_stages),
@@ -377,7 +404,10 @@ class AnalysisPlanningService:
             plan=plan,
             admission=evaluate_admission(plan, context.capabilities).admission,
             reports=tuple(reports),
-            warnings=_unchanged_sheet_notice(context),
+            warnings=(
+                *_unchanged_sheet_notice(context),
+                *_fixed_amount_notice(draft),
+            ),
             token_usage=_sum_usage(invocations, failed_usages),
             token_usage_by_stage=_stage_usage(invocations, failed_stages),
         )
@@ -603,7 +633,8 @@ def _second_look_report(context: PlanningContext) -> PlanValidationReport:
                 severity=PlanValidationSeverity.ERROR,
                 message=(
                     "Check this again. If the columns hold what the question needs, "
-                    "or if it can be calculated from them, return the plan. "
+                    "or if it can be calculated from them, return the plan, even "
+                    "if no row will match. "
                     "Otherwise return cannot_answer again. "
                     f"The columns are: {columns}"
                 ),
@@ -612,6 +643,82 @@ def _second_look_report(context: PlanningContext) -> PlanValidationReport:
             ),
         )
     )
+
+
+def _counts_a_fixed_amount_per_row(draft: AnalysisPlanDraft) -> bool:
+    """Tell if a total includes a fixed amount for every row behind it.
+
+    With a rent of 100 per region, a region with two rows paid it twice. A fee of 5 per
+    order does belong in every row, so this isn't always a mistake.
+    """
+
+    rows = {dataset.alias for dataset in draft.input_datasets}
+    fixed: set[str] = set()
+    for step in draft.steps:
+        if getattr(step, "input_alias", None) not in rows:
+            continue
+        if isinstance(step, AggregateStep):
+            if any(
+                metric.function == "sum" and metric.input_column_key in fixed
+                for metric in step.metrics
+            ):
+                return True
+            continue
+        rows.add(step.output_alias)
+        if isinstance(step, DeriveColumnStep) and _has_fixed_amount(
+            step.expression, fixed
+        ):
+            fixed.add(step.output_column.key)
+    return False
+
+
+def _fixed_amount_report() -> PlanValidationReport:
+    """Send such a plan back once. If the planner keeps it, the user gets a note."""
+
+    return PlanValidationReport(
+        issues=(
+            PlanValidationIssue(
+                code=_FIXED_AMOUNT_PER_ROW,
+                layer=PlanValidationLayer.STRUCTURAL,
+                severity=PlanValidationSeverity.ERROR,
+                message=(
+                    "This adds up rows that each contain the same fixed amount, so a "
+                    "group with two rows counts it twice. If the amount is per group, "
+                    "such as a rent per region, aggregate first and use it after that. "
+                    "If every row really has it, such as a fee per order, return the "
+                    "same plan."
+                ),
+                path="plan",
+                repairable=True,
+            ),
+        )
+    )
+
+
+def _fixed_amount_notice(draft: AnalysisPlanDraft) -> tuple[RunIssueSummary, ...]:
+    if not _counts_a_fixed_amount_per_row(draft):
+        return ()
+    return (
+        RunIssueSummary(
+            code=_FIXED_AMOUNT_PER_ROW,
+            message="The fixed amount was counted for every row, not once per group.",
+        ),
+    )
+
+
+def _has_fixed_amount(node: Expression, fixed: Collection[str]) -> bool:
+    """Look for an amount that is added or taken off.
+
+    The 1 in `price * (1 - discount)` is not an amount, so products don't count.
+    """
+
+    if isinstance(node, BinaryExpression) and node.operator in {"add", "subtract"}:
+        return _has_fixed_amount(node.left, fixed) or _has_fixed_amount(
+            node.right, fixed
+        )
+    if isinstance(node, LiteralExpression):
+        return node.value not in (None, 0)
+    return isinstance(node, ColumnExpression) and node.column_key in fixed
 
 
 def _planner_schema_report(exc: PlannerOutputError) -> PlanValidationReport:
@@ -633,70 +740,87 @@ def _planner_schema_report(exc: PlannerOutputError) -> PlanValidationReport:
 
 
 def _clarification(
+    context: PlanningContext,
     reports: list[PlanValidationReport],
     token_usage: TokenUsage,
     token_usage_by_stage: dict[str, StageTokenUsage],
 ) -> PlanningExecutionResult:
-    report = reports[-1]
-    capability_issue = next(
-        (
-            issue
-            for issue in report.errors
-            if issue.code in {"capability_not_available", "executor_unavailable"}
-        ),
-        None,
-    )
-    user_issue = next(
-        (
-            issue
-            for issue in report.errors
-            if issue.layer
-            in {
-                PlanValidationLayer.REFERENTIAL,
-                PlanValidationLayer.TYPE_AND_UNIT,
-                PlanValidationLayer.CONCURRENCY,
-            }
-        ),
-        report.errors[0] if report.errors else None,
-    )
-    question = (
-        f"I could not produce an executable plan: {capability_issue.message} "
-        "Python, charts, and machine learning are not enabled in the current "
-        "native spreadsheet phase. Please request a supported table operation "
-        "or continue after the later sandboxed execution phase is implemented."
-        if capability_issue is not None
-        else
-        f"I could not produce a safe plan: {user_issue.message} "
-        "Please clarify the intended columns, output, or workbook target."
-        if user_issue is not None
-        else "Please clarify the intended analysis and output target."
-    )
+    """Stop, and tell the user how to ask it differently.
+
+    What exactly was wrong with the plan is in the plan_validation_failed events. It
+    is about steps and schemas, which the user never sees.
+    """
+
+    codes = {issue.code for issue in reports[-1].errors}
+    if codes & {"capability_not_available", "executor_unavailable"}:
+        advice = (
+            "This needs something that isn't built yet, such as a forecast or "
+            "machine learning. Ask for a table instead"
+        )
+    elif codes & {"conflicting_workbook_plan", "write_target_reservation_conflict"}:
+        advice = (
+            "Another change to this sheet is still waiting. Finish or cancel it, and "
+            "ask again. A question without a change works right away"
+        )
+    else:
+        advice = (
+            "I couldn't turn this question into a calculation. Try again with the "
+            "names of the columns"
+        )
+    example = _example_question(context)
+    message = f"{advice}, for example: {example}" if example else f"{advice}."
     return PlanningExecutionResult(
         outcome=PlanningOutcome.CLARIFICATION_REQUIRED,
         reports=tuple(reports),
-        clarification=question[:1_000],
+        warnings=(RunIssueSummary(code=NEEDS_MORE_DETAIL, message=message),),
+        clarification=message,
         token_usage=token_usage,
         token_usage_by_stage=token_usage_by_stage,
+    )
+
+
+def _example_question(context: PlanningContext) -> str | None:
+    """Return a question that works for the user's own columns."""
+
+    for dataset in context.input_datasets:
+        number = _first_label(dataset, NUMERIC_TYPES)
+        name = _first_label(dataset, {PlanDataType.STRING})
+        if number and name:
+            return f"Show total {number} by {name}"
+    return None
+
+
+def _first_label(
+    dataset: PlanInputDataset,
+    data_types: Collection[PlanDataType],
+) -> str | None:
+    return next(
+        (
+            shorten(column.label, 40, placeholder="...")
+            for column in dataset.columns
+            if column.data_type in data_types
+        ),
+        None,
     )
 
 
 def _unchanged_sheet_notice(
     context: PlanningContext,
 ) -> tuple[RunIssueSummary, ...]:
-    """Say so when the question asks to write in the sheet and the mode never does."""
+    """Say so when the user expects a change in the sheet and nothing makes it."""
 
-    if (
-        context.mode is AnalysisMode.EDIT
-        or not context.requirements.workbook_context_required
-    ):
+    if context.mode is AnalysisMode.EDIT:
+        if not context.capabilities.results_stay_out_of_the_sheet:
+            return ()
+        reason = "Edit mode can't change your sheet yet"
+    elif context.requirements.workbook_context_required:
+        reason = f"{context.mode.value.title()} mode doesn't change your sheet"
+    else:
         return ()
     return (
         RunIssueSummary(
             code="sheet_not_changed",
-            message=(
-                f"{context.mode.value.title()} mode doesn't change your sheet, "
-                "so the result is only shown here."
-            ),
+            message=f"{reason}, so the result is only shown here.",
         ),
     )
 

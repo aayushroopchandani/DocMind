@@ -1,6 +1,12 @@
 "use client";
 
-import { useCallback, useRef, useState, type KeyboardEvent } from "react";
+import {
+  useCallback,
+  useLayoutEffect,
+  useState,
+  type KeyboardEvent,
+  type RefObject,
+} from "react";
 import { SendHorizonal } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
@@ -22,6 +28,8 @@ interface AnalystComposerProps {
   pending?: boolean;
   draft: string;
   onDraftChange: (draft: string) => void;
+  /** The question box, so that the panel can put the cursor in it. */
+  textareaRef: RefObject<HTMLTextAreaElement | null>;
 }
 
 const MAX_COMPOSER_HEIGHT = 160;
@@ -37,10 +45,10 @@ export function AnalystComposer({
   draft,
   onDraftChange,
   pending = false,
+  textareaRef,
 }: AnalystComposerProps) {
   const { state } = useWorkspace();
   const pdfContext = usePdfAnalystContext();
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
   const [focused, setFocused] = useState(false);
 
   const artifact = activeArtifact(state);
@@ -49,12 +57,13 @@ export function AnalystComposer({
       ? artifact.type
       : "none";
 
-  const resize = useCallback(() => {
+  // Also when the text comes from a suggestion, or is gone after sending.
+  useLayoutEffect(() => {
     const textarea = textareaRef.current;
     if (!textarea) return;
     textarea.style.height = "auto";
     textarea.style.height = `${Math.min(textarea.scrollHeight, MAX_COMPOSER_HEIGHT)}px`;
-  }, []);
+  }, [draft, textareaRef]);
 
   const handleSend = useCallback(async () => {
     const prompt = draft.trim();
@@ -97,10 +106,7 @@ export function AnalystComposer({
           ref={textareaRef}
           value={draft}
           rows={1}
-          onChange={(event) => {
-            onDraftChange(event.target.value);
-            resize();
-          }}
+          onChange={(event) => onDraftChange(event.target.value)}
           onKeyDown={handleKeyDown}
           onFocus={() => setFocused(true)}
           onBlur={() => setFocused(false)}

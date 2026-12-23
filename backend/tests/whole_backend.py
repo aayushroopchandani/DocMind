@@ -15,7 +15,9 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -37,7 +39,8 @@ _BACKEND = Path(__file__).resolve().parents[1]
 _INTERNAL_SECRET = "test-only"
 _QUESTIONS = "WHOLE_BACKEND_QUESTIONS"
 
-Reply = Callable[[dict[str, Any]], dict[str, Any]]
+# What the model answers, or the HTTP status that refuses the call.
+Reply = Callable[[dict[str, Any]], dict[str, Any] | int]
 
 
 class ScriptedModels:
@@ -51,8 +54,15 @@ class ScriptedModels:
                 size = int(self.headers["Content-Length"])
                 request = json.loads(self.rfile.read(size))
                 requests.append(request)
-                question = json.loads(request["messages"][-1]["content"])
-                body = json.dumps(
+                text = request["messages"][-1]["content"]
+                answer = reply(
+                    json.loads(text) if text.startswith("{") else {"text": text}
+                )
+                if isinstance(answer, int):
+                    self._send(answer, {"error": {"message": "No.", "code": answer}})
+                    return
+                self._send(
+                    200,
                     {
                         "id": "test",
                         "object": "chat.completion",
@@ -64,7 +74,7 @@ class ScriptedModels:
                                 "finish_reason": "stop",
                                 "message": {
                                     "role": "assistant",
-                                    "content": json.dumps(reply(question)),
+                                    "content": json.dumps(answer),
                                 },
                             }
                         ],
@@ -73,9 +83,12 @@ class ScriptedModels:
                             "completion_tokens": 5,
                             "total_tokens": 15,
                         },
-                    }
-                ).encode()
-                self.send_response(200)
+                    },
+                )
+
+            def _send(self, status: int, content: dict[str, Any]) -> None:
+                body = json.dumps(content).encode()
+                self.send_response(status)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
@@ -145,13 +158,18 @@ class Question:
     mode: str = "ask"
     # A date arrives as Excel stores it, a count of days, so the page marks it.
     date_columns: Sequence[str] = ()
+    # Questions with the same name are about the same workbook, and are asked in turn.
+    workbook: str | None = None
+    # Press the Approve button if the plan has to wait for it.
+    approve: bool = False
 
 
 def ask_the_backend(
     questions: Mapping[str, Question],
     reply: Reply,
+    **settings: str,
 ) -> dict[str, dict[str, Any]]:
-    """Ask the questions one after the other; return each run and its result."""
+    """Ask the questions, two at a time; return each run and its result."""
 
     address = temporary_mongodb_uri()
     database = f"docmind_whole_backend_test_{uuid4().hex}"
@@ -172,7 +190,9 @@ def ask_the_backend(
                 CLOUDINARY_API_KEY="test-only",
                 CLOUDINARY_API_SECRET="test-only",
                 QDRANT_PATH=folder,
+                ANALYSIS_WORKER_POLL_SECONDS="0.1",
                 **{_QUESTIONS: json.dumps([asdict(q) for q in questions.values()])},
+                **settings,
             )
         finally:
             client.drop_database(database)
@@ -199,7 +219,7 @@ def notes_of(answer: dict[str, Any]) -> dict[str, str]:
     }
 
 
-def _request_from_the_page(question: Question, workbook: str) -> dict[str, Any]:
+def snapshot_from_the_page(question: Question) -> WorkbookRangeSnapshot:
     names, *data = question.sheet
     rows, width = len(question.sheet), len(names)
     # The page only takes the first row for the header if every cell has a name.
@@ -212,7 +232,7 @@ def _request_from_the_page(question: Question, workbook: str) -> dict[str, Any]:
             return "error" if value.startswith("#") else "string"
         return "date" if name in question.date_columns else "number"
 
-    snapshot = WorkbookRangeSnapshot(
+    return WorkbookRangeSnapshot(
         range_a1=f"A1:{chr(64 + width)}{rows}",
         values=question.sheet,
         formulas=[[None] * width for _ in range(rows)],
@@ -235,6 +255,10 @@ def _request_from_the_page(question: Question, workbook: str) -> dict[str, Any]:
         row_count=rows,
         column_count=width,
     )
+
+
+def _request_from_the_page(question: Question, workbook: str) -> dict[str, Any]:
+    snapshot = snapshot_from_the_page(question)
     return {
         "request_version": "1",
         "workspace_id": "workspace-1",
@@ -287,36 +311,65 @@ def _answer_questions() -> None:
 
     questions = [Question(**item) for item in json.loads(os.environ[_QUESTIONS])]
     headers = {"x-user-id": "user-1", "x-internal-secret": _INTERNAL_SECRET}
-    with TestClient(main.app, headers=headers) as page:
-        # Each question gets a workbook of its own. The same calculation on the
-        # same workbook is reused, and then it shows no table yet (P15).
-        answers = [
-            _answer(page, _request_from_the_page(question, f"workbook-{number}"))
-            for number, question in enumerate(questions, start=1)
-        ]
-    print(json.dumps(answers))
+    by_workbook: defaultdict[str, list[int]] = defaultdict(list)
+    for number, question in enumerate(questions):
+        by_workbook[question.workbook or f"workbook-{number}"].append(number)
+    answers: dict[int, dict[str, Any]] = {}
+    with (
+        TestClient(main.app, headers=headers) as page,
+        ThreadPoolExecutor(max_workers=2) as pool,
+    ):
+
+        def ask(workbook: str) -> None:
+            for number in by_workbook[workbook]:
+                answers[number] = _answer(page, questions[number], workbook)
+
+        # Going through the results also raises what went wrong in a thread.
+        for _ in pool.map(ask, by_workbook):
+            pass
+    print(json.dumps([answers[number] for number in range(len(questions))]))
 
 
-def _answer(page: Any, request: dict[str, Any]) -> dict[str, Any]:
+def _answer(page: Any, question: Question, workbook: str) -> dict[str, Any]:
     created = page.post(
         "/analysis/runs",
-        json=request,
+        json=_request_from_the_page(question, workbook),
         headers={"idempotency-key": str(uuid4())},
     )
     created.raise_for_status()
     address = f"/analysis/runs/{created.json()['run']['run_id']}"
+    run = _wait_for(page, address)
+    if question.approve and run["outcome"] == "plan_ready":
+        plan = page.get(f"{address}/plan").json()["plan"]
+        decision = {
+            "approval_type": "plan",
+            "plan_id": plan["plan_id"],
+            "plan_revision": plan["revision"],
+            "plan_hash": plan["plan_hash"],
+            "input_signature": plan["input_signature"],
+            # None, because this plan doesn't write in the sheet.
+            "workbook_guards": [],
+            "decision_id": str(uuid4()),
+        }
+        page.post(f"{address}/approve", json=decision).raise_for_status()
+        run = _wait_for(page, address)
+        # The page can send the same click twice, and later than the calculation.
+        page.post(f"{address}/approve", json=decision).raise_for_status()
+    return {
+        "run": run,
+        "execution": page.get(f"{address}/execution").json().get("execution"),
+        "result": page.get(f"{address}/execution/preview").json(),
+    }
+
+
+def _wait_for(page: Any, address: str) -> dict[str, Any]:
+    """Return the run once it is finished, or once it waits for the user."""
+
     deadline = time.monotonic() + 40
     while True:
-        reply = page.get(address).json()
-        run = reply.get("run", reply)
-        # A run can wait for the user, for example when it can't answer.
-        waits_for_user = run["status"] == "waiting" and run["outcome"] != (
-            "queued_for_execution"
-        )
-        if run["status"] not in {"created", "active", "waiting"} or waits_for_user:
-            break
-        if time.monotonic() > deadline:
-            break
+        run = page.get(address).json()
+        queued = run["outcome"] == "queued_for_execution"
+        busy = run["status"] in {"created", "active"} or queued
+        if not busy or time.monotonic() > deadline:
+            return run
         time.sleep(0.1)
-    preview = page.get(f"{address}/execution/preview").json()
-    return {"run": run, "result": preview}

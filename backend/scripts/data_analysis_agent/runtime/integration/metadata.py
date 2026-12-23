@@ -1,14 +1,22 @@
 from __future__ import annotations
 
-import os
-
 from scripts.data_analysis_agent.analysis.models import (
     AMBIGUITY_PROMPT_VERSION,
     REQUIREMENTS_PROMPT_VERSION,
     TEXT_EVIDENCE_PROMPT_VERSION,
 )
+from scripts.data_analysis_agent.analysis.services.assessment.resolver import (
+    ambiguity_model_name,
+)
+from scripts.data_analysis_agent.analysis.services.completion.extractor import (
+    text_evidence_model_name,
+)
+from scripts.data_analysis_agent.analysis.services.requirements.extractor import (
+    requirements_model_name,
+)
 from scripts.data_analysis_agent.retrieval.query_generation import (
     QUERY_GENERATION_PROMPT_VERSION,
+    query_generation_model_name,
 )
 
 
@@ -16,22 +24,10 @@ def phase7_model_versions() -> dict[str, str]:
     """Configured LLM identities that can participate in a Phase 1–7 run."""
 
     return {
-        "query_generation": os.getenv(
-            "DATA_ANALYSIS_QUERY_GENERATION_MODEL",
-            "google/gemini-2.5-flash-lite",
-        ),
-        "requirements": os.getenv(
-            "DATA_ANALYSIS_REQUIREMENTS_MODEL",
-            "google/gemini-2.5-flash-lite",
-        ),
-        "ambiguity_resolution": os.getenv(
-            "DATA_ANALYSIS_AMBIGUITY_MODEL",
-            "google/gemini-2.5-flash-lite",
-        ),
-        "text_evidence": os.getenv(
-            "DATA_ANALYSIS_TEXT_EVIDENCE_MODEL",
-            "google/gemini-2.5-flash-lite",
-        ),
+        "query_generation": query_generation_model_name(),
+        "requirements": requirements_model_name(),
+        "ambiguity_resolution": ambiguity_model_name(),
+        "text_evidence": text_evidence_model_name(),
     }
 
 

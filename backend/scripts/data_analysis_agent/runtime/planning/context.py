@@ -131,6 +131,25 @@ class PlanningContext(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
+    def makes_write(self, kind: object) -> bool:
+        """Tell if the chosen mode makes this kind of write at all.
+
+        Models often add "write this to the sheet" to a plan that is otherwise right.
+        Refusing that plan would throw the answer away, and nothing gets written either
+        way. Don't mention it in the plan's `assumptions`: with more than two of those,
+        a plan has to wait for approval.
+
+        Edit mode does write, once the page can apply the change. Until then its plans
+        ended without a result, even after the user approved them.
+        """
+
+        if self.mode is AnalysisMode.ASK:
+            return False
+        return kind != "write_workbook" or (
+            self.mode is AnalysisMode.EDIT
+            and not self.capabilities.results_stay_out_of_the_sheet
+        )
+
 
 class PlanningContextError(ValueError):
     """Phase 7 artifacts cannot form a trustworthy planning context."""

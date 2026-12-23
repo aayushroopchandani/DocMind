@@ -1,28 +1,13 @@
 "use client";
 
 import { ChevronUp, FileSpreadsheet } from "lucide-react";
+import { TERMINAL_RUN_STATUSES } from "@/lib/data-analysis/analysis-types";
+import { needsAnotherQuestion, runStatusLabel } from "@/lib/data-analysis/run-status";
 import { activeArtifact } from "@/lib/data-analysis/workspace-state";
 import type { SaveStatus } from "@/lib/data-analysis/types";
 import { useWorkspace } from "@/components/data-analysis/workspace-provider";
 import { cn } from "@/lib/utils";
-import type { ExecutionStage } from "@/lib/data-analysis/execution/execution-events";
 import { useAnalysisRuns } from "@/components/data-analysis/analysis-run-provider";
-
-/**
- * Bottom status bar.
- *
- * The label prefers the execution's own stage when one is running, because
- * "Running step 2 of 3" tells a user more than the coarse run phase does. It
- * falls back to the phase for every part of a run that is not execution.
- */
-const EXECUTION_LABEL: Record<ExecutionStage, string> = {
-  queued: "Queued",
-  running: "Running",
-  validating: "Validating",
-  publishing: "Saving result",
-  completed: "Completed",
-  failed: "Failed",
-};
 
 const SAVE_LABEL: Record<SaveStatus, string> = {
   draft: "Local draft",
@@ -30,25 +15,22 @@ const SAVE_LABEL: Record<SaveStatus, string> = {
   saved: "Saved locally",
 };
 
+/** Bottom status bar. */
 export function AgentActivityBar() {
   const { state, ui } = useWorkspace();
   const { activeRun, executionProgress } = useAnalysisRuns();
   const artifact = activeArtifact(state);
-  const executionStage = executionProgress.stage;
-  const runningLabel =
-    executionStage === "running" && executionProgress.stepCount
-      ? `Running step ${Math.min(executionProgress.stepsCompleted + 1, executionProgress.stepCount)} of ${executionProgress.stepCount}`
-      : executionStage
-        ? EXECUTION_LABEL[executionStage]
-        : null;
-  const statusLabel = activeRun
-    ? activeRun.status === "paused"
-      ? "Paused"
-      : activeRun.status === "waiting"
-        ? "Waiting for approval"
-        : (runningLabel ?? activeRun.phase.replaceAll("_", " "))
-    : "Ready";
-  const terminal = activeRun && ["succeeded", "failed", "cancelled", "expired"].includes(activeRun.status);
+  const { stage, stepCount, stepsCompleted } = executionProgress;
+  let statusLabel = activeRun ? runStatusLabel(activeRun) : "Ready";
+  // The step says more than "Calculating".
+  if (activeRun?.status === "active" && stage === "running" && stepCount) {
+    statusLabel = `Running step ${Math.min(stepsCompleted + 1, stepCount)} of ${stepCount}`;
+  }
+  const isMoving =
+    activeRun &&
+    activeRun.status !== "paused" &&
+    !TERMINAL_RUN_STATUSES.has(activeRun.status) &&
+    !needsAnotherQuestion(activeRun);
 
   return (
     <button
@@ -63,10 +45,10 @@ export function AgentActivityBar() {
           className={cn(
             "size-2 rounded-full",
             activeRun?.status === "failed" ? "bg-destructive" : "bg-[color:var(--accent-cyan)]",
-            activeRun && !terminal && activeRun.status !== "paused" && "animate-pulse shadow-[0_0_6px_var(--accent-cyan)]",
+            isMoving && "animate-pulse shadow-[0_0_6px_var(--accent-cyan)]",
           )}
         />
-        <span className="text-xs font-medium capitalize text-foreground">{statusLabel}</span>
+        <span className="text-xs font-medium text-foreground">{statusLabel}</span>
       </span>
       <span className="max-w-72 truncate text-xs text-muted-foreground">
         {activeRun ? activeRun.prompt : "No active agent run"}

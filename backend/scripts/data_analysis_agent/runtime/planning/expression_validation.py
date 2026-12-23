@@ -119,6 +119,17 @@ def validate_expression(
                     "Add, subtract and modulo operands must use the same unit.",
                     node_path,
                 )
+            if node.operator == "multiply" and any(
+                isinstance(side, LiteralExpression) and side.value == 0
+                for side in (node.left, node.right)
+            ):
+                # Gemini sometimes writes 20% as a whole number, which makes it 0.
+                problem(
+                    "expression_multiplies_by_zero",
+                    "Multiplying by a fixed 0 always gives 0. A percentage such as "
+                    '20% is the value 0.2 with data_type "number".',
+                    node_path,
+                )
             output_type = _wider_numeric_type(left.data_type, right.data_type)
             if node.operator == "safe_divide":
                 unit = None if left.unit == right.unit else _divide_unit(left.unit, right.unit)

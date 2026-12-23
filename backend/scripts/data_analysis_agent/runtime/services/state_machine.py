@@ -1252,7 +1252,13 @@ class AnalysisRunStateMachine:
                 f"stale run version: expected {expected_version}, "
                 f"found {current.version}"
             )
-        if current.status not in {
+        # Its plan is approved, so the calculation can start.
+        queued = (
+            current.status == AnalysisRunStatus.WAITING
+            and current.phase == AnalysisRunPhase.EXECUTION
+            and current.outcome == AnalysisRunOutcome.QUEUED_FOR_EXECUTION
+        )
+        if not queued and current.status not in {
             AnalysisRunStatus.CREATED,
             AnalysisRunStatus.ACTIVE,
         }:
@@ -1299,8 +1305,8 @@ class AnalysisRunStateMachine:
             # still-valid lease.
             lease_expires_at = current.expires_at
         next_attempt = current.lease_attempt + 1
-        recovered = current.status == AnalysisRunStatus.ACTIVE or (
-            current.lease_attempt > 0
+        recovered = not queued and (
+            current.status == AnalysisRunStatus.ACTIVE or current.lease_attempt > 0
         )
         event_type = (
             AnalysisEventType.RUN_RECOVERED
@@ -1310,6 +1316,7 @@ class AnalysisRunStateMachine:
         deduplication_key = f"lease-claim:{run_id}:{next_attempt}"
         updates: dict[str, object] = {
             "status": AnalysisRunStatus.ACTIVE,
+            "outcome": None,
             "worker_id": worker_id,
             "lease_expires_at": lease_expires_at,
             "lease_attempt": next_attempt,
@@ -1334,12 +1341,7 @@ class AnalysisRunStateMachine:
                 "cancellation_requested": False,
                 "pause_requested": {"$ne": True},
                 "inputs_ready": {"$ne": False},
-                "status": {
-                    "$in": [
-                        AnalysisRunStatus.CREATED.value,
-                        AnalysisRunStatus.ACTIVE.value,
-                    ]
-                },
+                "status": current.status.value,
                 "$or": [
                     {"worker_id": None},
                     {"lease_expires_at": None},
@@ -1400,10 +1402,12 @@ class AnalysisRunStateMachine:
         self,
         *,
         limit: int = 100,
+        include_queued: bool = False,
     ) -> tuple[AnalysisRun, ...]:
         return await self._store.list_recoverable_runs(
             current_time=self._now(),
             limit=limit,
+            include_queued=include_queued,
         )
 
     async def expire_run(

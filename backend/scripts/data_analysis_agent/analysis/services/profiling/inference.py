@@ -247,7 +247,7 @@ def parse_period(value: Any, *, label: str = "") -> PeriodValue | None:
     return None
 
 
-def _numeric_value(value: Any) -> tuple[float, bool] | None:
+def parse_number(value: Any) -> tuple[float, bool] | None:
     if isinstance(value, bool):
         return None
     if isinstance(value, (int, float, Decimal)):
@@ -297,7 +297,7 @@ def observe_value(value: Any, *, label: str) -> ValueObservation | None:
         }[period.format]
         return ValueObservation(kind, display, canonical, period=period)
 
-    numeric_result = _numeric_value(value)
+    numeric_result = parse_number(value)
     if numeric_result is not None:
         numeric, is_integer = numeric_result
         return ValueObservation(

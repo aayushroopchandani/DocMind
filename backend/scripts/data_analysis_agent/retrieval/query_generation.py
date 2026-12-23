@@ -12,6 +12,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_openai import ChatOpenAI
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
+from scripts.data_analysis_agent.ai_service import AIServiceError, ask_model
 from scripts.data_analysis_agent.runtime.observability import (
     get_analysis_logger,
     measure_llm_call,
@@ -294,7 +295,7 @@ def get_query_generation_llm() -> AsyncQueryGenerator:
     """Return the small structured-output model used by query generation."""
 
     llm = ChatOpenAI(
-        model=_query_generation_model(),
+        model=query_generation_model_name(),
         base_url=os.getenv("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1"),
         api_key=os.getenv("OPENROUTER_API_KEY"),
         temperature=0,
@@ -310,7 +311,7 @@ def get_query_generation_llm() -> AsyncQueryGenerator:
     )
 
 
-def _query_generation_model() -> str:
+def query_generation_model_name() -> str:
     return os.getenv(
         "DATA_ANALYSIS_QUERY_GENERATION_MODEL",
         "google/gemini-2.5-flash-lite",
@@ -387,7 +388,7 @@ def build_query_generation_node(
         cache_key = query_generation_cache_key(
             query=query,
             document_ids=tuple(state.get("document_ids", [])),
-            model=_query_generation_model(),
+            model=query_generation_model_name(),
             prompt_version=QUERY_GENERATION_PROMPT_VERSION,
             generation_version=QUERY_GENERATION_VERSION,
         )
@@ -444,15 +445,20 @@ def build_query_generation_node(
             try:
                 with measure_llm_call(
                     stage="query_generation",
-                    model=_query_generation_model(),
+                    model=query_generation_model_name(),
                     prompt_version=QUERY_GENERATION_PROMPT_VERSION,
                 ):
-                    response = await generator.ainvoke(messages)
+                    response = await ask_model(lambda: generator.ainvoke(messages))
                 parsed = (
                     response
                     if isinstance(response, GeneratedRetrievalQueries)
                     else GeneratedRetrievalQueries.model_validate(response)
                 )
+                break
+            except AIServiceError:
+                # Searching with the question itself is better than not searching.
+                parsed = fallback_output(query, state)
+                used_fallback = True
                 break
             except (
                 OutputParserException,

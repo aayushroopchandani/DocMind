@@ -11,6 +11,7 @@ import {
   SheetHeader,
   SheetTitle,
 } from "@/components/ui/sheet";
+import { runStatusLabel, stopReasons } from "@/lib/data-analysis/run-status";
 import { useAnalysisRuns } from "@/components/data-analysis/analysis-run-provider";
 import { useWorkspace } from "@/components/data-analysis/workspace-provider";
 
@@ -54,19 +55,19 @@ export function RunHistorySheet() {
                   >
                     <div className="flex items-start gap-2">
                       <p className="line-clamp-2 min-w-0 flex-1 text-xs font-medium text-foreground">{run.prompt}</p>
-                      <Badge variant="outline" className="capitalize">{run.status}</Badge>
+                      <Badge variant="outline">{runStatusLabel(run)}</Badge>
                     </div>
                     <p className="mt-1 text-[11px] capitalize text-muted-foreground">
-                      {run.mode} · {run.phase.replaceAll("_", " ")} · plan r{run.current_plan_revision ?? "—"}
+                      {run.mode}
                     </p>
                     <p className="mt-1 text-[10px] text-muted-foreground/70">
                       {new Date(run.created_at).toLocaleString()}
                     </p>
-                    {run.warnings_summary.length || run.errors_summary.length ? (
-                      <p className="mt-1 text-[10px] text-muted-foreground">
-                        {run.warnings_summary.length} warning(s) · {run.errors_summary.length} error(s)
+                    {stopReasons(run).map((reason) => (
+                      <p key={reason} className="mt-1 line-clamp-3 text-[11px] text-muted-foreground">
+                        {reason}
                       </p>
-                    ) : null}
+                    ))}
                     {run.parent_run_id ? (
                       <p className="mt-1 truncate font-mono text-[9px] text-muted-foreground/70">
                         resumed from {run.parent_run_id}

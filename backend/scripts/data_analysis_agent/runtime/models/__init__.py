@@ -63,6 +63,7 @@ from .plans import (
 )
 from .privacy import AnalysisPrivacyMode, DataSensitivity, PrivacySummary
 from .runs import (
+    NEEDS_MORE_DETAIL,
     AnalysisMode,
     AnalysisRun,
     AnalysisRunOutcome,
@@ -89,6 +90,7 @@ from .workbook import (
 )
 
 __all__ = [
+    "NEEDS_MORE_DETAIL",
     "ActiveArtifactContext",
     "AnalysisClientCapabilities",
     "AnalysisEventType",

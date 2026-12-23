@@ -30,12 +30,21 @@ _SOURCE_FOLDERS = ("apis", "config", "db", "scripts", "services", "utils")
 _MODEL_NAME = re.compile(r"""["'](google/gemini-[\w.-]+)["']""")
 _RETIRED_MODELS = frozenset({"google/gemini-2.5-flash"})
 _MODEL_SETTINGS = frozenset(
-    {"MAIN_LLM_MODEL", "SUMMARY_MODEL", "DATA_ANALYSIS_PLANNER_MODEL"}
+    {
+        "MAIN_LLM_MODEL",
+        "SUMMARY_MODEL",
+        "DATA_ANALYSIS_PLANNER_MODEL",
+        "DATA_ANALYSIS_REQUIREMENTS_MODEL",
+        "DATA_ANALYSIS_AMBIGUITY_MODEL",
+    }
 )
 
 _PRINT_MODELS = """
 import json
 from scripts.chat_with_pdf import get_main_llm
+from scripts.data_analysis_agent.runtime.integration import (
+    phase7_model_versions,
+)
 from scripts.data_analysis_agent.runtime.planning.planner import (
     planning_model_name,
 )
@@ -52,6 +61,8 @@ print(json.dumps({
     "summary": summary.get_summary_llm().model_name,
     "streamed summary": summary.get_streaming_summary_llm().model_name,
     "planner": planning_model_name(),
+    "requirements": phase7_model_versions()["requirements"],
+    "ambiguity": phase7_model_versions()["ambiguity_resolution"],
 }))
 """
 
@@ -118,14 +129,17 @@ class MainModelSettingTests(unittest.TestCase):
         self.assertEqual(self.models["summary"], "test/main")
         self.assertEqual(self.models["streamed summary"], "test/main")
 
-    def test_analysis_planner_uses_the_main_model(self) -> None:
-        self.assertEqual(self.models["planner"], "test/main")
+    def test_the_analysis_agent_uses_the_main_model(self) -> None:
+        for step in ("planner", "requirements", "ambiguity"):
+            self.assertEqual(self.models[step], "test/main")
 
-    def test_summaries_and_the_planner_can_still_use_their_own_model(self) -> None:
+    def test_summaries_and_the_agent_can_still_use_their_own_model(self) -> None:
         models = _models_in_use(
             MAIN_LLM_MODEL="test/main",
             SUMMARY_MODEL="test/summary",
             DATA_ANALYSIS_PLANNER_MODEL="test/planner",
+            DATA_ANALYSIS_REQUIREMENTS_MODEL="test/requirements",
+            DATA_ANALYSIS_AMBIGUITY_MODEL="test/ambiguity",
         )
 
         self.assertEqual(
@@ -136,6 +150,8 @@ class MainModelSettingTests(unittest.TestCase):
                 "summary": "test/summary",
                 "streamed summary": "test/summary",
                 "planner": "test/planner",
+                "requirements": "test/requirements",
+                "ambiguity": "test/ambiguity",
             },
         )
 

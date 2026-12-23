@@ -13,6 +13,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_openai import ChatOpenAI
 from pydantic import ValidationError
 
+from scripts.data_analysis_agent.ai_service import ask_model
 from scripts.data_analysis_agent.runtime.observability import measure_llm_call
 
 from ...models import (
@@ -265,7 +266,7 @@ class StructuredTextEvidenceExtractor:
                     model=self.model,
                     prompt_version=TEXT_EVIDENCE_PROMPT_VERSION,
                 ):
-                    response = await generator.ainvoke(messages)
+                    response = await ask_model(lambda: generator.ainvoke(messages))
                 if isinstance(response, TextExtractionResponse):
                     parsed = response
                 elif (

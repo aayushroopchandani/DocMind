@@ -105,6 +105,10 @@ class DatasetVersionReference(BaseModel):
         return normalized
 
 
+# The run stopped because of the question. The page shows the message to the user.
+NEEDS_MORE_DETAIL = "needs_more_detail"
+
+
 class RunIssueSummary(BaseModel):
     code: str = Field(min_length=1, max_length=120)
     message: str = Field(min_length=1, max_length=500)

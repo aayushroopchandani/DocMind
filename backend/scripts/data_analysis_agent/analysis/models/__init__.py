@@ -45,7 +45,13 @@ from .evidence import (
     SourceRegion,
     UnresolvedTableReference,
 )
-from .issues import AnalysisIssue, IssueCode, IssueSeverity, IssueStage
+from .issues import (
+    AnalysisIssue,
+    IssueCode,
+    IssueSeverity,
+    IssueStage,
+    ai_service_issues,
+)
 from .profile import (
     DATASET_PROFILER_VERSION,
     ColumnProfile,
@@ -195,6 +201,7 @@ __all__ = [
     "TimeColumnStatistics",
     "UnresolvedTableReference",
     "ValueFrequency",
+    "ai_service_issues",
     "assessment_cache_key",
     "base_evidence_signature",
     "canonical_requirement_text",

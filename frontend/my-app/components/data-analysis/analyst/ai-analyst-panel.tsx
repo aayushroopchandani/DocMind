@@ -1,17 +1,20 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState, type ReactNode } from "react";
+import Link from "next/link";
 import { PanelRightClose, ShieldCheck, Sparkles } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { AnalysisPrivacyMode, AnalystMode } from "@/lib/data-analysis/types";
+import { useSheetSuggestions } from "@/lib/data-analysis/use-sheet-suggestions";
 import { activeArtifact } from "@/lib/data-analysis/workspace-state";
 import { AnalystComposer } from "@/components/data-analysis/analyst/analyst-composer";
 import { ExecutionProgressCard } from "@/components/data-analysis/analyst/execution-progress-card";
 import { ProposedActionCard } from "@/components/data-analysis/analyst/proposed-action-card";
 import { ResultPreviewTable } from "@/components/data-analysis/analyst/result-preview-table";
 import { RunNotes } from "@/components/data-analysis/analyst/run-notes";
+import { RunStatusCard } from "@/components/data-analysis/analyst/run-status-card";
 import { useWorkspace } from "@/components/data-analysis/workspace-provider";
 import { cn } from "@/lib/utils";
 import { useAnalysisRuns } from "@/components/data-analysis/analysis-run-provider";
@@ -44,33 +47,30 @@ const PRIVACY_MODES: Array<{
   },
 ];
 
-/**
- * Prompt starters, chosen by the active artifact type. UI only — tapping one
- * fills the composer; nothing is sent until the analyst backend exists.
- */
-const SUGGESTIONS: Record<"spreadsheet" | "pdf" | "none", string[]> = {
-  spreadsheet: [
-    "Summarise this sheet",
-    "Find missing values",
-    "Create a formula",
-    "Compare selected columns",
-  ],
-  pdf: [
-    "Summarise this page",
-    "Explain the selected text",
-    "Find financial tables",
-    "Extract this table",
-  ],
-  none: [
-    "Summarise this workspace",
-    "What can you analyse?",
-  ],
-};
+const SHEET_INTRO =
+  "The analyst snapshots your selection, validates a typed plan and asks before risky edits.";
 
-const HEADINGS: Record<"spreadsheet" | "pdf" | "none", string> = {
-  spreadsheet: "Ask questions about the active spreadsheet",
-  pdf: "Ask questions about the active document",
-  none: "Open a document to start analysing",
+const INTRO: Record<
+  "spreadsheet" | "pdf" | "none",
+  { heading: string; text: ReactNode }
+> = {
+  spreadsheet: {
+    heading: "Ask questions about the active spreadsheet",
+    text: SHEET_INTRO,
+  },
+  pdf: {
+    heading: "Questions about PDFs don't work here yet",
+    text: (
+      <>
+        For now, the analyst only works with spreadsheets. To ask about a PDF, use{" "}
+        <Link href="/chat" className="text-foreground underline underline-offset-2">
+          Chat with PDF
+        </Link>
+        .
+      </>
+    ),
+  },
+  none: { heading: "Open a spreadsheet to start analysing", text: SHEET_INTRO },
 };
 
 interface AiAnalystPanelProps {
@@ -83,7 +83,13 @@ interface AiAnalystPanelProps {
 export function AiAnalystPanel({ onCollapse }: AiAnalystPanelProps) {
   const { state, actions } = useWorkspace();
   const runs = useAnalysisRuns();
+  const suggestions = useSheetSuggestions();
   const [draft, setDraft] = useState("");
+  const questionRef = useRef<HTMLTextAreaElement>(null);
+  const editQuestion = (question: string) => {
+    setDraft(question);
+    questionRef.current?.focus();
+  };
 
   const activeType = activeArtifact(state)?.type;
   const surface =
@@ -147,19 +153,23 @@ export function AiAnalystPanel({ onCollapse }: AiAnalystPanelProps) {
               <Sparkles className="size-5" />
             </span>
             <p className="mt-3 text-sm font-medium text-foreground">
-              {HEADINGS[surface]}
+              {INTRO[surface].heading}
             </p>
             <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-              {surface === "pdf"
-                ? "The analyst reads the active document through the same durable analysis pipeline and preserves every run."
-                : "The analyst snapshots your selection, validates a typed plan and asks before risky edits."}
+              {INTRO[surface].text}
             </p>
+            {suggestions?.length === 0 ? (
+              <p className="mt-4 text-xs leading-relaxed text-muted-foreground">
+                Put a name above each column, such as Region and Sales, to see example
+                questions here.
+              </p>
+            ) : null}
             <div className="mt-4 flex flex-wrap justify-center gap-1.5">
-              {SUGGESTIONS[surface].map((suggestion) => (
+              {suggestions?.map((suggestion) => (
                 <button
                   key={suggestion}
                   type="button"
-                  onClick={() => setDraft(suggestion)}
+                  onClick={() => editQuestion(suggestion)}
                   className="rounded-full border border-border bg-card/60 px-2.5 py-1 text-xs text-muted-foreground outline-none transition-colors hover:border-[color:var(--accent-cyan)]/40 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
                 >
                   {suggestion}
@@ -199,12 +209,11 @@ export function AiAnalystPanel({ onCollapse }: AiAnalystPanelProps) {
           </fieldset>
 
           {runs.activeRun ? (
-            <div className="rounded-lg border border-border/70 bg-muted/20 p-2.5">
-              <p className="line-clamp-2 text-xs font-medium text-foreground">{runs.activeRun.prompt}</p>
-              <p className="mt-1 text-[11px] text-muted-foreground">
-                {runs.activeRun.status} · {runs.activeRun.phase.replaceAll("_", " ")}
-              </p>
-            </div>
+            <RunStatusCard
+              run={runs.activeRun}
+              onEditQuestion={editQuestion}
+              onTryAgain={() => runs.resumeAsNew()}
+            />
           ) : null}
           <RunNotes run={runs.activeRun} />
           <ProposedActionCard
@@ -231,6 +240,7 @@ export function AiAnalystPanel({ onCollapse }: AiAnalystPanelProps) {
         onDraftChange={setDraft}
         onSubmit={runs.submit}
         pending={runs.submitting}
+        textareaRef={questionRef}
       />
     </div>
   );
