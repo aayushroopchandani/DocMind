@@ -1,0 +1,550 @@
+# Data Analysis Agent: known problems
+
+Checked on 23 December 2026 at commit `5ac7153`, first with a scripted AI and
+then with real Gemini models. [remaining.md](../remaining.md) is mostly about
+Edit mode and covers none of these problems.
+
+**In short:** the agent can't answer any question today. P1 to P6 sit one behind
+the other on the main path, so fixing one only uncovers the next. P1 also stops
+PDF chat answers, topic quizzes and PDF summaries.
+
+The core works, though. With P1 to P8 and P12 worked around in a test copy, real
+Gemini got all 16 data questions right, in about 8 seconds each.
+
+Each problem is marked **Tested** (seen happening) or **Read** (found in the
+code, not run).
+
+---
+
+## Checklist
+
+Work from top to bottom. Tick a box when the problem is fixed and has a test.
+
+**Step 1: stops every answer**
+
+- [ ] [P1. The main Gemini model is gone](#p1-the-main-gemini-model-is-gone)
+- [ ] [P2. The backend freezes while planning](#p2-the-backend-freezes-while-planning)
+- [ ] [P3. Calculations crash on the MongoDB id](#p3-calculations-crash-on-the-mongodb-id)
+- [ ] [P4. Sorted results are rejected](#p4-sorted-results-are-rejected)
+- [ ] [P5. Numbers come back blank](#p5-numbers-come-back-blank)
+- [ ] [P6. Plans with a written answer finish with nothing](#p6-plans-with-a-written-answer-finish-with-nothing)
+
+**Step 2: wrong or missing answers**
+
+- [ ] [P7. Normal wording is rejected](#p7-normal-wording-is-rejected)
+- [ ] [P8. A suggested write blocks the whole answer](#p8-a-suggested-write-blocks-the-whole-answer)
+- [ ] [P9. Identical rows are deleted](#p9-identical-rows-are-deleted)
+- [ ] [P10. One selected cell replaces the whole table](#p10-one-selected-cell-replaces-the-whole-table)
+- [ ] [P11. A busy AI service looks like a bad question](#p11-a-busy-ai-service-looks-like-a-bad-question)
+- [ ] [P12. Slow questions start over](#p12-slow-questions-start-over)
+- [ ] [P13. The Approve button is refused](#p13-the-approve-button-is-refused)
+- [ ] [P14. Approved plans never start](#p14-approved-plans-never-start)
+- [ ] [P15. Repeated calculations show no table](#p15-repeated-calculations-show-no-table)
+- [ ] [P16. Trying again after a failure crashes](#p16-trying-again-after-a-failure-crashes)
+- [ ] [P17. The agent never says what it needs](#p17-the-agent-never-says-what-it-needs)
+- [ ] [P18. The suggestion buttons don't work](#p18-the-suggestion-buttons-dont-work)
+- [ ] [P19. Failed runs say "Completed"](#p19-failed-runs-say-completed)
+- [ ] [P20. The page opens without signing in](#p20-the-page-opens-without-signing-in)
+
+**Step 3: not built yet**
+
+- [ ] [P21. Written answers](#p21-written-answers)
+- [ ] [P22. Charts](#p22-charts)
+- [ ] [P23. The full result](#p23-the-full-result)
+
+**Step 4: PDFs**
+
+- [ ] [P24. PDF tables are never extracted](#p24-pdf-tables-are-never-extracted)
+- [ ] [P25. Docling isn't installed](#p25-docling-isnt-installed)
+- [ ] [P26. A fifth PDF is refused](#p26-a-fifth-pdf-is-refused)
+- [ ] [P27. One source per question](#p27-one-source-per-question)
+
+**Setup**
+
+- [ ] [P28. The backend won't start without an index update](#p28-the-backend-wont-start-without-an-index-update)
+- [ ] [P29. Library versions aren't fixed](#p29-library-versions-arent-fixed)
+
+After that: Excel and PDF in one question, then Edit mode and the rest of
+[remaining.md](../remaining.md).
+
+---
+
+## Step 1: stops every answer
+
+### P1. The main Gemini model is gone
+
+**Tested** with real calls. This affects the whole app, not just the agent.
+
+- **What happens:** every call to `google/gemini-2.5-flash` fails with "no longer
+  available on OpenRouter". That stops PDF chat answers, topic quizzes, PDF
+  summaries and the agent's planning. The small helper steps
+  (`google/gemini-2.5-flash-lite`) and the embeddings still work.
+- **Where:** [`chat_with_pdf.py:77`](../backend/scripts/chat_with_pdf.py#L77)
+  (also used by topic quizzes),
+  [`level1_pdf_with_outline.py:71`](../backend/scripts/intention_pipelines/summarization_pipeline/level1_pdf_with_outline.py#L71)
+  and [`planner.py:171`](../backend/scripts/data_analysis_agent/runtime/planning/planner.py#L171)
+- **Fix:** switch to `google/gemini-3.5-flash-lite`. The summary and planner names
+  can already be set in `backend/.env` (`SUMMARY_MODEL` and
+  `DATA_ANALYSIS_PLANNER_MODEL`), but the chat's name is fixed in the code. Give
+  it a setting too, so the next change is one line.
+- **Also:** the [README](../README.md) and
+  [ai-services.md](architecture/ai-services.md) still name the old model.
+
+Two replacements were compared on the agent's 16 data questions:
+
+| | `gemini-3.5-flash-lite` | `gemini-3.8-flash` |
+| --- | --- | --- |
+| Right, before fixing P8 | 8 | 14 |
+| Right, with P7 and P8 fixed | 16 | Not tested |
+| Time to plan | About 3 seconds | About 13 seconds, once 52 |
+| Cost per plan | About $0.005 | About $0.018 |
+
+The other 2 questions for `gemini-3.8-flash` weren't wrong. One hit the rate limit
+in P11, and one was still running when the test stopped. For the PDF chat, only
+the connection was tested, not how good the answers are.
+
+### P2. The backend freezes while planning
+
+**Tested.** Broken since `5164061` (15 August 2026).
+
+- **What happens:** any question that reaches planning uses a full CPU core and
+  more and more memory. The backend stops answering every request until it is
+  restarted.
+- **Where:** `get_planning_llm` in [`planner.py:189`](../backend/scripts/data_analysis_agent/runtime/planning/planner.py#L189)
+- **Why:** before it contacts the AI, LangChain unfolds the whole plan format.
+  The format refers to itself in many places, so that takes about 62 trillion
+  steps. Before that commit it took 0.03 seconds.
+- **Fix:** ask the model for JSON directly. `PlanProposal` already checks the
+  reply afterwards. This version was tested with the project's own planner class,
+  and it still refuses a bad reply:
+
+```python
+class JsonPlanner:
+    def __init__(self, llm):
+        self._llm = llm.bind(response_format={"type": "json_object"})
+
+    async def ainvoke(self, messages, **kwargs):
+        raw = await self._llm.ainvoke(messages, **kwargs)
+        return {"raw": raw, "parsed": None, "parsing_error": None}
+```
+
+`get_planning_llm` then returns `JsonPlanner(llm)` instead of
+`llm.with_structured_output(...)`.
+
+### P3. Calculations crash on the MongoDB id
+
+**Tested.** Broken since `9f2e8b7` (17 August 2026).
+
+- **What happens:** the run fails with "The data-analysis pipeline could not
+  complete."
+- **Where:** [`executions.py`](../backend/scripts/data_analysis_agent/runtime/repositories/executions.py#L356),
+  lines 185, 201, 225 and 356
+- **Why:** MongoDB adds an `_id` field to every record, but `AnalysisExecution`
+  refuses unknown fields. None of the 5 stored records could be read back.
+- **Fix:** leave `_id` out when reading, with `{"_id": 0}`, as `runs.py` and
+  `artifacts.py` already do.
+- **Also:** `patches.py` and `reservations.py` have the same mistake (read, not
+  run), so Edit mode will hit it later.
+
+### P4. Sorted results are rejected
+
+**Tested.** Broken since `87eea41` (16 August 2026).
+
+- **What happens:** the run fails with "the worker's content hash does not match
+  the published bytes".
+- **Where:** [`engine.py:69`](../backend/scripts/data_analysis_agent/runtime/execution/native/engine.py#L69)
+  and [`grouping.py:98`](../backend/scripts/data_analysis_agent/runtime/execution/native/operations/grouping.py#L98).
+  The check itself is in [`validation.py:300`](../backend/scripts/data_analysis_agent/runtime/execution/results/validation.py#L300).
+- **Why:** the result is fingerprinted before saving and again after reading it
+  back. Polars includes a "this column is sorted" note in those bytes, and saving
+  the file drops it. Every grouped result is sorted, so every "X by Y" answer
+  fails even though its numbers are right.
+- **Fix:** in `execute_recipe`, save the file first, then fingerprint
+  `pl.read_ipc(output_path)`. Tested on its own: sorted and ranked results pass,
+  and a changed file is still caught.
+
+### P5. Numbers come back blank
+
+**Tested.** Broken since `87eea41` (16 August 2026).
+
+- **What happens:** the run says it succeeded, but every total and average is
+  empty.
+- **Where:** [`transform.py:86`](../backend/scripts/data_analysis_agent/analysis/services/preparation/transform.py#L86)
+  writes cleaned numbers as text, and [`staging.py:58`](../backend/scripts/data_analysis_agent/runtime/execution/native/staging.py#L58)
+  reads that text as empty.
+- **Which sheets:** any sheet that needs cleaning, such as one with a date, month
+  or year column, an empty cell, a Total row, repeated rows or values like
+  `$1,200`. A sheet of plain numbers and names is fine.
+- **Fix:** in `_coerce`, turn number text back into a number. If it can't be
+  read, stop with an error instead of leaving a blank. With the first part in
+  place, the totals matched a separate calculation.
+
+### P6. Plans with a written answer finish with nothing
+
+**Tested** with real Gemini. The first 3 questions all ended this way, including
+"Show sales by region".
+
+- **What happens:** the run ends as "succeeded" with no table and no text.
+- **Where:** [`capabilities.py:11`](../backend/scripts/data_analysis_agent/runtime/models/capabilities.py#L11)
+  offers the planner 13 operations, but [`contracts.py:31`](../backend/scripts/data_analysis_agent/runtime/execution/contracts.py#L31)
+  can only run 12. The missing one is `compose_response`.
+- **Fix:** until [P21](#p21-written-answers) is built, take `compose_response` off
+  that list and add `ComposeResponseStep` to the hidden steps in
+  [`planner.py:118`](../backend/scripts/data_analysis_agent/runtime/planning/planner.py#L118).
+  Tested: Gemini then only plans steps that can run.
+
+**Step 1 is done when** "Show sales by region" gives the right totals with a real
+Gemini model on a sheet with a date column, and one automated test runs that
+whole path with the real planner setup, a real MongoDB and real publishing.
+
+---
+
+## Step 2: wrong or missing answers
+
+### P7. Normal wording is rejected
+
+**Tested** with the [20 questions](#the-20-test-questions) at the end.
+
+- **What happens:** "What is the total sales by region?" stops if the column is
+  called "Sales".
+- **Where:** [`requirements/validation.py:84`](../backend/scripts/data_analysis_agent/analysis/services/requirements/validation.py#L84)
+  and [line 158](../backend/scripts/data_analysis_agent/analysis/services/requirements/validation.py#L158),
+  and [`matcher.py:343`](../backend/scripts/data_analysis_agent/analysis/services/assessment/matcher.py#L343)
+- **Why:** fixed word rules turn "total sales" or "region please" into columns
+  that must exist, whatever the AI says. Matching is too strict as well. "Sales"
+  against a "Sales" column scores 0.803 and needs 0.82, because the internal key
+  `c_0002` is added to the name.
+- **Fix:** when a sheet is open, let the planner see its real columns. That takes
+  two changes, both tested:
+  1. In `_readiness` ([`runner.py:534`](../backend/scripts/data_analysis_agent/analysis/services/assessment/runner.py#L534)),
+     don't stop on these rules.
+  2. In [`selection.py:425`](../backend/scripts/data_analysis_agent/analysis/services/preparation/selection.py#L425),
+     always include the open sheet. Today it is dropped when no word matches a
+     column.
+
+  Also compare names without the internal key.
+
+### P8. A suggested write blocks the whole answer
+
+**Tested** with real Gemini.
+
+- **What happens:** Ask is the page's default mode. If the AI adds "write this to
+  the sheet" to a good plan, the whole answer is refused with "Ask mode cannot
+  create artifacts or modify workbooks". `gemini-3.5-flash-lite` did this on 8 of
+  16 questions, `gemini-3.8-flash` on none.
+- **Where:** [`validation.py:680`](../backend/scripts/data_analysis_agent/runtime/planning/validation.py#L680)
+- **Fix:** in Ask mode, drop the suggested write and keep the calculation, for
+  example in `_draft` ([`service.py:516`](../backend/scripts/data_analysis_agent/runtime/planning/service.py#L516)).
+  Nothing gets written either way. In the test copy, 7 of those 8 questions then
+  came out right, and the last one did once P7 was fully fixed.
+
+### P9. Identical rows are deleted
+
+**Tested.** This one gives wrong answers without any warning.
+
+- **What happens:** two North sales of 100 and one South sale of 50 give
+  North = 100. The right answer is 200.
+- **Where:** [`recipe.py:276`](../backend/scripts/data_analysis_agent/analysis/services/preparation/recipe.py#L276)
+- **Why:** the cleaning step removes repeated rows from every source. In a
+  spreadsheet without an order number, repeated rows are often real.
+- **Fix:** keep all rows from spreadsheets, and tell the user if some are
+  identical.
+
+### P10. One selected cell replaces the whole table
+
+**Tested.**
+
+- **What happens:** after clicking a cell, the agent receives only that cell.
+  With C7 selected, it got one empty cell instead of the table.
+- **Where:** [`workbook-snapshot.ts:179`](../frontend/my-app/lib/data-analysis/workbook-snapshot.ts#L179)
+- **Fix:** treat a single cell as "nothing selected" and send the whole table.
+  Show the range that will be used.
+
+### P11. A busy AI service looks like a bad question
+
+**Tested** with real Gemini.
+
+- **What happens:** when several questions run at once, OpenRouter sometimes
+  refuses a call as "temporarily rate-limited". The agent then guesses what the
+  question meant and stops with a confusing message. This hit 6 of 84 calls to
+  `gemini-2.5-flash-lite` and none of 157 calls to `gemini-3.5-flash-lite`.
+- **Where:** [`requirements/runner.py:91`](../backend/scripts/data_analysis_agent/analysis/services/requirements/runner.py#L91),
+  and `max_retries=1` in [`extractor.py:97`](../backend/scripts/data_analysis_agent/analysis/services/requirements/extractor.py#L97)
+  and [`resolver.py:85`](../backend/scripts/data_analysis_agent/analysis/services/assessment/resolver.py#L85)
+- **Fix:** try a few more times with a pause, then say that the AI service is
+  busy. It also helps to use `google/gemini-3.5-flash-lite` for these steps, by
+  setting `DATA_ANALYSIS_REQUIREMENTS_MODEL` and `DATA_ANALYSIS_AMBIGUITY_MODEL`
+  in `backend/.env`.
+
+### P12. Slow questions start over
+
+**Tested**, once by chance with real Gemini and then on purpose with a scripted
+AI.
+
+- **What happens:** the worker renews its claim on a question every 20 seconds.
+  If the calculation is running at that moment, the question starts again from the
+  beginning. That costs time and AI calls, and a long calculation never finishes.
+- **Where:** `transition` in [`state_machine.py:854`](../backend/scripts/data_analysis_agent/runtime/services/state_machine.py#L854)
+  and `_execute_plan` in [`worker.py:1211`](../backend/scripts/data_analysis_agent/runtime/services/worker.py#L1211)
+- **Why:** the worker gives up its claim when the plan is queued and doesn't take
+  it back when the calculation starts, so the next renewal fails.
+- **Fix:** save the worker and its claim on the run again when the run goes from
+  "waiting" to "active". Tested with a renewal every second: before, a question
+  restarted 19 times without finishing. After, it finished on the first try.
+
+### P13. The Approve button is refused
+
+**Tested.**
+
+- **What happens:** Approve replies "workbook changed after plan generation",
+  even when nothing changed.
+- **Where:** [`analysis-run-provider.tsx:428`](../frontend/my-app/components/data-analysis/analysis-run-provider.tsx#L428)
+  and [`service.py:744`](../backend/scripts/data_analysis_agent/runtime/planning/service.py#L744)
+- **Why:** the page always sends the sheet's version. The backend only expects it
+  for plans that write to the sheet.
+- **Fix:** only send it for plans that write to the sheet.
+
+### P14. Approved plans never start
+
+**Tested** on the backend, because P13 blocks the button.
+
+- **What happens:** after approval, the run just waits until it expires (2 hours
+  after it was created).
+- **Where:** [`plans.py:412`](../backend/scripts/data_analysis_agent/runtime/repositories/plans.py#L412)
+  sets the run to "waiting", but [`runs.py:743`](../backend/scripts/data_analysis_agent/runtime/repositories/runs.py#L743)
+  only picks up "created" and "active" runs.
+- **Fix:** let the worker pick up approved runs and start the calculation.
+
+### P15. Repeated calculations show no table
+
+**Tested.**
+
+- **What happens:** a second question that needs the same calculation says
+  "Complete · Reused", but no result appears.
+- **Where:** `get_for_run` in [`executions.py:203`](../backend/scripts/data_analysis_agent/runtime/repositories/executions.py#L203)
+- **Why:** the saved result belongs to the first run, and the page asks for it
+  with the second run's ID.
+- **Fix:** link the new run to the reused result.
+
+### P16. Trying again after a failure crashes
+
+**Tested.**
+
+- **What happens:** once a calculation has failed, asking the same thing about
+  the same data always ends in a general error.
+- **Where:** `start` in [`executions.py:227`](../backend/scripts/data_analysis_agent/runtime/repositories/executions.py#L227)
+- **Why:** the status goes back to "running" but the old `finished_at` stays, and
+  the record isn't allowed to have both.
+- **Fix:** clear `finished_at`, `failure_code` and `failure_message` when a
+  calculation starts.
+
+### P17. The agent never says what it needs
+
+**Tested.**
+
+- **What happens:** when the agent needs more detail, the status bar says
+  "Waiting for approval", although there is nothing to approve. The page doesn't
+  show what is missing, and there is no way to reply.
+- **Where:** [`agent-activity-bar.tsx:47`](../frontend/my-app/components/data-analysis/activity/agent-activity-bar.tsx#L47)
+  and [`ai-analyst-panel.tsx`](../frontend/my-app/components/data-analysis/analyst/ai-analyst-panel.tsx)
+- **Fix:** show what the agent couldn't find and let the user ask again.
+
+### P18. The suggestion buttons don't work
+
+**Tested** for the four spreadsheet buttons. The PDF ones weren't tried.
+
+- **What happens:** "Summarise this sheet", "Find missing values", "Create a
+  formula" and "Compare selected columns" all stop without an answer.
+- **Where:** [`ai-analyst-panel.tsx:50`](../frontend/my-app/components/data-analysis/analyst/ai-analyst-panel.tsx#L50)
+- **Why:** none of them names a column, so P7 stops them.
+- **Fix:** P7 first. All four then finish, but what they show changes from run to
+  run, because the AI has to guess. Suggestions built from the open sheet, such as
+  "Show Sales by Region", would be clearer. "Find missing values" should also say
+  that nothing is missing, instead of "No rows".
+
+### P19. Failed runs say "Completed"
+
+**Tested**, except the history part, which was only read.
+
+- **What happens:** a failed run shows a card titled "Completed" above the real
+  error. Opening an older failed run from the history shows no error at all.
+- **Where:** [`proposed-action-card.tsx:26`](../frontend/my-app/components/data-analysis/analyst/proposed-action-card.tsx#L26)
+  and [`analysis-run-provider.tsx:203`](../frontend/my-app/components/data-analysis/analysis-run-provider.tsx#L203)
+- **Fix:** take the title from the run's status, and load the saved error for
+  finished runs.
+
+### P20. The page opens without signing in
+
+**Tested.**
+
+- **What happens:** `/data-analysis` opens normally, then every question fails
+  with a small "Unauthorized" message.
+- **Where:** [`proxy.ts:10`](../frontend/my-app/proxy.ts#L10)
+- **Fix:** add `/data-analysis(.*)` to the protected pages.
+
+**Step 2 is done when** all [20 questions](#the-20-test-questions) give a correct
+answer or a clear message.
+
+---
+
+## Step 3: not built yet
+
+### P21. Written answers
+
+**Read.** Nothing in the code writes a sentence such as "South has the highest
+sales: 140". Build it from the finished result, so its numbers always match the
+table. Then turn `compose_response` back on (P6).
+
+### P22. Charts
+
+**Read.** The plan format for charts exists ([`plans.py:737`](../backend/scripts/data_analysis_agent/runtime/models/plans.py#L737))
+but is switched off ([`capabilities.py:39`](../backend/scripts/data_analysis_agent/runtime/models/capabilities.py#L39)),
+and the frontend has no chart library.
+
+Draw each chart from the finished result table, so no new calculation is needed.
+That takes:
+
+1. a chart library in the frontend (Recharts fits the existing shadcn setup)
+2. a backend route that returns up to 500 points, the limit already set in
+   [`settings.py:249`](../backend/config/settings.py#L249)
+3. a chart card under the result table, with bar and line first
+
+### P23. The full result
+
+**Read.** The page only gets the first 20 rows ([`previews.py:30`](../backend/scripts/data_analysis_agent/runtime/execution/results/previews.py#L30)),
+and there is no way to open or download the rest. Each question also starts from
+zero, so a follow-up like "now only North" has nothing to build on.
+
+**Step 3 is done when** "Show monthly sales as a line chart" draws the right
+chart with one correct sentence above it.
+
+---
+
+## Step 4: PDFs
+
+### P24. PDF tables are never extracted
+
+**Read.**
+
+- **What happens:** after a PDF is uploaded in the browser, the agent only gets
+  its text, never its tables.
+- **Where:** the upload route [`chats.py:184`](../backend/apis/chats.py#L184)
+  never calls `ingest_data_analysis_pdf` ([`pipeline.py:288`](../backend/scripts/data_analysis_agent/extraction/pipeline.py#L288)).
+  Only the command-line script [`run_ingestion.py`](../backend/scripts/data_analysis_agent/extraction/run_ingestion.py#L50)
+  does.
+- **Fix:** extract tables on upload and show which ones were found.
+- **Watch out:** that function also replaces the chat's text chunks, so uploads
+  need a version that only handles tables. PDFs uploaded earlier need it too.
+
+### P25. Docling isn't installed
+
+**Tested** on two PDFs without it:
+
+| PDF | Pages | Tables found | Accepted | Pages that need Docling |
+| --- | --- | --- | --- | --- |
+| PDF Solutions, 2024 annual report | 104 | 2 | 0 | 35 |
+| Amazon Conservation Team, 2023 | 41 | 5 | 5 | 0 |
+
+**Fix:** install [`requirements-docling.txt`](../backend/requirements-docling.txt)
+in its own Python environment and set `DATA_ANALYSIS_DOCLING_PYTHON` to that
+Python.
+
+### P26. A fifth PDF is refused
+
+**Read.** The analysis page keeps one chat for the whole workspace, and a chat
+allows 4 PDFs ([`settings.py:49`](../backend/config/settings.py#L49)).
+
+**Fix:** don't count analysis PDFs towards the chat limit, or raise
+`MAX_PDFS_PER_CHAT`.
+
+### P27. One source per question
+
+**Read.** A question sends either the open sheet or one PDF
+([`analysis-run-provider.tsx:356`](../frontend/my-app/components/data-analysis/analysis-run-provider.tsx#L356)),
+so the agent can't compare the two. Leave this until charts work for both.
+
+**Step 4 is done when** a table from a PDF becomes a chart.
+
+---
+
+## Setup
+
+### P28. The backend won't start without an index update
+
+**Tested.** On a database that hasn't had the update, the whole backend stops at
+startup, chat included, with "Phase-8 MongoDB indexes require migration"
+([`mongodb.py:189`](../backend/db/mongodb.py#L189)). Run this from `backend/`:
+
+```bash
+.venv/bin/python -m scripts.migrate_phase8_indexes
+```
+
+**Fix:** add this to the setup steps in the README, which doesn't mention it.
+
+### P29. Library versions aren't fixed
+
+**Read.** [`requirements.txt`](../backend/requirements.txt) lists LangChain
+without a version. P2 depends on how LangChain behaves, so a new install can act
+differently. Pin the versions that work.
+
+---
+
+## Why the tests pass anyway
+
+The backend tests replace exactly the parts that break:
+
+| Problem | What the tests use instead |
+| --- | --- |
+| P1 | No real AI calls, so a retired model goes unnoticed. |
+| P2 | A stand-in planner. `get_planning_llm` is never called. |
+| P3 | An in-memory store. The one MongoDB lookup test reads an empty result. |
+| P4 | A plan that only filters rows, so nothing is sorted. |
+| P5 | Real numbers, not the text that the cleaning step writes. |
+
+---
+
+## The 20 test questions
+
+Use these to check Step 2. The sheet had 36 rows and the columns Month, Region,
+Product, Units, Price, Sales, Cost and Profit.
+
+"Word rules today" shows what P7 does to a question, even when the AI understands
+it perfectly. "Real Gemini" is one run of all 20 questions with
+`gemini-3.5-flash-lite` and P1 to P8 and P12 worked around. "Right" means the
+numbers matched a separate calculation.
+
+| # | Question | Word rules today | Real Gemini |
+| --- | --- | --- | --- |
+| 1 | What is the total sales by region? | Stops: "total sales" | Right |
+| 2 | Show sales by region | Passes | Right |
+| 3 | Show me sales by region please | Stops: "region please" | Right |
+| 4 | sales by region and product | Stops: "region and product" | Right |
+| 5 | Show sales by region as a bar chart | Stops: "region as a bar" | Right, as a table |
+| 6 | Plot sales per region | Passes | Right, as a table |
+| 7 | What is the average price per product? | Passes | Right |
+| 8 | Which region has the highest sales? | Passes | Right |
+| 9 | Top 3 products by sales | Stops: "Sales" | Right |
+| 10 | Show the monthly sales trend | Passes | Right |
+| 11 | What is the total profit? | Stops: "total profit" | Right |
+| 12 | What is the total cost per region? | Stops: "total cost" | Right |
+| 13 | Compare sales and cost for each region | Passes | Right |
+| 14 | Total units sold per product | Passes | Right |
+| 15 | What is the profit margin per region? | Stops: "margin" | Right |
+| 16 | What are the sales in the North region? | Passes | Right |
+| 17 | Summarise this sheet | Stops | Totals by region and product |
+| 18 | Find missing values | Stops | "No rows", as nothing was missing |
+| 19 | Create a formula | Stops | Added a calculated sales column |
+| 20 | Compare selected columns | Stops | Totals by region and product |
+
+---
+
+## How this was checked
+
+- **First round:** the real page and backend ran against a throwaway MongoDB, with
+  uploaded files kept in memory. A script replaced the AI models and always gave
+  the ideal reply, so those failures come from the project's own code.
+- **Second round:** real Gemini models, asked through the backend directly instead
+  of the page. That took about 340 small AI calls and cost roughly $0.80. Only
+  made-up sales data was sent.
+- **Not checked:** the real database and file storage, signed-in use, a full PDF
+  question, and how good PDF chat answers are with a new model.
