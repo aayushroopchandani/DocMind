@@ -850,7 +850,7 @@ stateDiagram-v2
 | Auth | Clerk | Session management, protected `/chat` routes |
 | Backend API | FastAPI, Uvicorn, Pydantic | REST + SSE endpoints |
 | Orchestration | LangChain + LangGraph | Research RAG pipelines + data-analysis agent subgraphs |
-| LLMs | OpenRouter → Gemini 2.5 Flash / Flash-Lite | Answers, utilities, intent, quizzes, summaries, table metadata |
+| LLMs | OpenRouter → Gemini 3.5 Flash-Lite (main) / 2.5 Flash-Lite (helpers) | Answers, utilities, intent, quizzes, summaries, table metadata |
 | Embeddings | OpenAI `text-embedding-3-small` | Chunk (1536-d), node (512-d), and table-summary vectors |
 | Vector DB | Qdrant (embedded path or remote) | Semantic retrieval, node search, table discovery, cross-doc filters |
 | Document DB | MongoDB (Motor async) | Users/chats plus structured tables, durable runs/events, plan revisions, dataset catalog, artifacts, caches, leases, and indexes |
@@ -1023,7 +1023,7 @@ flowchart TB
 <summary><strong>Research Agent (Chat / RAG)</strong></summary>
 
 - **Purpose:** Stream grounded investigative answers with citations across one or more PDFs.
-- **LLM:** Gemini 2.5 Flash via OpenRouter (streaming).
+- **LLM:** Gemini 3.5 Flash-Lite via OpenRouter (streaming).
 - **Cross-doc:** Balance evidence per document; surface agreement / conflict when sources diverge.
 - **Events:** `status`, `token`, `citations`, `final`, `error`, `done`.
 - **Location:** `backend/scripts/chat_with_pdf.py` → `ask_question()`.
@@ -1227,6 +1227,8 @@ npm install
 | `CLOUDINARY_API_SECRET` | Cloudinary API secret | Yes |
 | `OPENAI_API_KEY` | Embeddings (`text-embedding-3-small`) | Yes |
 | `OPENROUTER_API_KEY` | LLM access via OpenRouter | Yes |
+| `MAIN_LLM_MODEL` | Main model for PDF chat, topic quizzes, summaries and the analysis planner (default `google/gemini-3.5-flash-lite`) | No |
+| `SUMMARY_MODEL` / `DATA_ANALYSIS_PLANNER_MODEL` | Separate model for summaries or the analysis planner (default: `MAIN_LLM_MODEL`) | No |
 | `QDRANT_COLLECTION_NAME` | Chunk vector collection | Yes |
 | `QDRANT_COLLECTION_NAME_NODES` | Node vector collection | Yes |
 | `QDRANT_PATH` | Embedded Qdrant storage path (or use URL/HOST) | No* |

@@ -15,6 +15,7 @@ from dotenv import load_dotenv
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_openai import ChatOpenAI
 
+from config.settings import settings
 from db import crud
 from utils.pydantic_schemas import (
     AnswerStatus,
@@ -68,7 +69,7 @@ MAX_REPRESENTATIVE_MAP_GROUPS = _env_int(
     5,
 )
 
-SUMMARY_MODEL = os.getenv("SUMMARY_MODEL", "google/gemini-2.5-flash")
+SUMMARY_MODEL = os.getenv("SUMMARY_MODEL", settings.main_llm_model)
 SUMMARY_UTILITY_MODEL = os.getenv(
     "SUMMARY_UTILITY_MODEL",
     "google/gemini-2.5-flash-lite",

@@ -52,6 +52,15 @@ class Settings:
     # fails closed when it is missing, including in local development.
     internal_api_secret: str = os.getenv("INTERNAL_API_SECRET", "")
 
+    # Main AI model, called through OpenRouter. PDF chat answers and topic
+    # quizzes use it directly. PDF summaries and the data-analysis planner use
+    # it unless SUMMARY_MODEL or DATA_ANALYSIS_PLANNER_MODEL says otherwise.
+    # Providers retire models, so this is the only place that names the default.
+    main_llm_model: str = os.getenv(
+        "MAIN_LLM_MODEL",
+        "google/gemini-3.5-flash-lite",
+    )
+
     # ------------------------------------------------------------------ #
     # RAG / conversation memory tuning
     # ------------------------------------------------------------------ #

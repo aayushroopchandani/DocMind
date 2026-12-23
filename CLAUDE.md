@@ -5,9 +5,10 @@
 The project owner gave permission on 23 December 2026 to test with the real APIs,
 such as the Gemini models. You don't need to ask before a test call.
 
-- **Gemini, through OpenRouter:** use `google/gemini-3.5-flash-lite`. OpenRouter
-  has retired `google/gemini-2.5-flash`, so any code that still names it fails.
-  See P1 in [docs/known-problems.md](docs/known-problems.md).
+- **Gemini, through OpenRouter:** the main model is `main_llm_model` in
+  `backend/config/settings.py`. OpenRouter retires models, and calls to a retired
+  one fail with a 404. To check every model for free, run this from `backend/`:
+  `CHECK_LIVE_MODELS=1 .venv/bin/python -m unittest tests.test_llm_models`
 - **Embeddings, from OpenAI:** `text-embedding-3-small`.
 - **Keys:** they are in `backend/.env`, which the backend loads by itself. Never
   print them, commit them or copy them into another file.

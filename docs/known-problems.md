@@ -4,9 +4,9 @@ Checked on 23 December 2026 at commit `5ac7153`, first with a scripted AI and
 then with real Gemini models. [remaining.md](../remaining.md) is mostly about
 Edit mode and covers none of these problems.
 
-**In short:** the agent can't answer any question today. P1 to P6 sit one behind
-the other on the main path, so fixing one only uncovers the next. P1 also stops
-PDF chat answers, topic quizzes and PDF summaries.
+**In short:** P1 is fixed, so PDF chat, topic quizzes and summaries work again.
+The agent still can't answer any question. P2 to P6 sit one behind the other on
+its main path, so fixing one only uncovers the next.
 
 The core works, though. With P1 to P8 and P12 worked around in a test copy, real
 Gemini got all 16 data questions right, in about 8 seconds each.
@@ -22,7 +22,7 @@ Work from top to bottom. Tick a box when the problem is fixed and has a test.
 
 **Step 1: stops every answer**
 
-- [ ] [P1. The main Gemini model is gone](#p1-the-main-gemini-model-is-gone)
+- [x] [P1. The main Gemini model is gone](#p1-the-main-gemini-model-is-gone)
 - [ ] [P2. The backend freezes while planning](#p2-the-backend-freezes-while-planning)
 - [ ] [P3. Calculations crash on the MongoDB id](#p3-calculations-crash-on-the-mongodb-id)
 - [ ] [P4. Sorted results are rejected](#p4-sorted-results-are-rejected)
@@ -64,6 +64,10 @@ Work from top to bottom. Tick a box when the problem is fixed and has a test.
 - [ ] [P28. The backend won't start without an index update](#p28-the-backend-wont-start-without-an-index-update)
 - [ ] [P29. Library versions aren't fixed](#p29-library-versions-arent-fixed)
 
+**PDF chat**
+
+- [ ] [P30. PDFs without an outline can't be summarised](#p30-pdfs-without-an-outline-cant-be-summarised)
+
 After that: Excel and PDF in one question, then Edit mode and the rest of
 [remaining.md](../remaining.md).
 
@@ -73,22 +77,27 @@ After that: Excel and PDF in one question, then Edit mode and the rest of
 
 ### P1. The main Gemini model is gone
 
-**Tested** with real calls. This affects the whole app, not just the agent.
+**Fixed** on 23 December 2026. This affected the whole app, not just the agent.
 
-- **What happens:** every call to `google/gemini-2.5-flash` fails with "no longer
-  available on OpenRouter". That stops PDF chat answers, topic quizzes, PDF
-  summaries and the agent's planning. The small helper steps
-  (`google/gemini-2.5-flash-lite`) and the embeddings still work.
-- **Where:** [`chat_with_pdf.py:77`](../backend/scripts/chat_with_pdf.py#L77)
-  (also used by topic quizzes),
-  [`level1_pdf_with_outline.py:71`](../backend/scripts/intention_pipelines/summarization_pipeline/level1_pdf_with_outline.py#L71)
-  and [`planner.py:171`](../backend/scripts/data_analysis_agent/runtime/planning/planner.py#L171)
-- **Fix:** switch to `google/gemini-3.5-flash-lite`. The summary and planner names
-  can already be set in `backend/.env` (`SUMMARY_MODEL` and
-  `DATA_ANALYSIS_PLANNER_MODEL`), but the chat's name is fixed in the code. Give
-  it a setting too, so the next change is one line.
-- **Also:** the [README](../README.md) and
-  [ai-services.md](architecture/ai-services.md) still name the old model.
+- **What happened:** OpenRouter retired `google/gemini-2.5-flash`. PDF chat
+  answers, topic quizzes, PDF summaries and the agent's planning all failed.
+- **What changed:** all four now use one setting, `main_llm_model` in
+  [`settings.py:59`](../backend/config/settings.py#L59). It is
+  `google/gemini-3.5-flash-lite`. To change it, set `MAIN_LLM_MODEL` in
+  `backend/.env`. `SUMMARY_MODEL` and `DATA_ANALYSIS_PLANNER_MODEL` can still name
+  a separate model.
+- **Checked with real Gemini:** on a made-up 3-page PDF, the old code failed all 5
+  requests. The new code answered the questions, made a quiz and wrote a summary,
+  all with the right facts. On a 104-page report, 2 facts were right, and it said
+  so when the answer wasn't there. The agent's planning step also gave a valid
+  plan, but only with P2 worked around.
+- **Tests:** [`test_llm_models.py`](../backend/tests/test_llm_models.py). To see
+  whether every model still exists, run this from `backend/` now and then. It's
+  free:
+
+```bash
+CHECK_LIVE_MODELS=1 .venv/bin/python -m unittest tests.test_llm_models
+```
 
 Two replacements were compared on the agent's 16 data questions:
 
@@ -100,8 +109,7 @@ Two replacements were compared on the agent's 16 data questions:
 | Cost per plan | About $0.005 | About $0.018 |
 
 The other 2 questions for `gemini-3.8-flash` weren't wrong. One hit the rate limit
-in P11, and one was still running when the test stopped. For the PDF chat, only
-the connection was tested, not how good the answers are.
+in P11, and one was still running when the test stopped.
 
 ### P2. The backend freezes while planning
 
@@ -110,7 +118,7 @@ the connection was tested, not how good the answers are.
 - **What happens:** any question that reaches planning uses a full CPU core and
   more and more memory. The backend stops answering every request until it is
   restarted.
-- **Where:** `get_planning_llm` in [`planner.py:189`](../backend/scripts/data_analysis_agent/runtime/planning/planner.py#L189)
+- **Where:** `get_planning_llm` in [`planner.py:191`](../backend/scripts/data_analysis_agent/runtime/planning/planner.py#L191)
 - **Why:** before it contacts the AI, LangChain unfolds the whole plan format.
   The format refers to itself in many places, so that takes about 62 trillion
   steps. Before that commit it took 0.03 seconds.
@@ -190,7 +198,7 @@ class JsonPlanner:
   can only run 12. The missing one is `compose_response`.
 - **Fix:** until [P21](#p21-written-answers) is built, take `compose_response` off
   that list and add `ComposeResponseStep` to the hidden steps in
-  [`planner.py:118`](../backend/scripts/data_analysis_agent/runtime/planning/planner.py#L118).
+  [`planner.py:120`](../backend/scripts/data_analysis_agent/runtime/planning/planner.py#L120).
   Tested: Gemini then only plans steps that can run.
 
 **Step 1 is done when** "Show sales by region" gives the right totals with a real
@@ -267,7 +275,8 @@ whole path with the real planner setup, a real MongoDB and real publishing.
 - **What happens:** when several questions run at once, OpenRouter sometimes
   refuses a call as "temporarily rate-limited". The agent then guesses what the
   question meant and stops with a confusing message. This hit 6 of 84 calls to
-  `gemini-2.5-flash-lite` and none of 157 calls to `gemini-3.5-flash-lite`.
+  `gemini-2.5-flash-lite` and none of 157 calls to `gemini-3.5-flash-lite`. PDF
+  chat's small helper steps hit it too, but the chat still answers.
 - **Where:** [`requirements/runner.py:91`](../backend/scripts/data_analysis_agent/analysis/services/requirements/runner.py#L91),
   and `max_retries=1` in [`extractor.py:97`](../backend/scripts/data_analysis_agent/analysis/services/requirements/extractor.py#L97)
   and [`resolver.py:85`](../backend/scripts/data_analysis_agent/analysis/services/assessment/resolver.py#L85)
@@ -406,7 +415,7 @@ That takes:
 
 1. a chart library in the frontend (Recharts fits the existing shadcn setup)
 2. a backend route that returns up to 500 points, the limit already set in
-   [`settings.py:249`](../backend/config/settings.py#L249)
+   [`settings.py:258`](../backend/config/settings.py#L258)
 3. a chart card under the result table, with bar and line first
 
 ### P23. The full result
@@ -489,13 +498,28 @@ differently. Pin the versions that work.
 
 ---
 
+## PDF chat
+
+### P30. PDFs without an outline can't be summarised
+
+**Tested** with a 104-page annual report.
+
+- **What happens:** "Summarise this PDF" replies "This PDF does not have an
+  outline stored yet". Questions about the same PDF work.
+- **Where:** [`level1_pdf_with_outline.py:868`](../backend/scripts/intention_pipelines/summarization_pipeline/level1_pdf_with_outline.py#L868)
+- **Why:** summaries are built from the PDF's own outline (its bookmarks), and many
+  PDFs have none. 3 of the 4 sample PDFs in this project don't.
+- **Fix:** when there is no outline, summarise the pages in order instead.
+
+---
+
 ## Why the tests pass anyway
 
 The backend tests replace exactly the parts that break:
 
 | Problem | What the tests use instead |
 | --- | --- |
-| P1 | No real AI calls, so a retired model goes unnoticed. |
+| P1 | No real AI calls, so a retired model went unnoticed. The free check in P1 now covers this. |
 | P2 | A stand-in planner. `get_planning_llm` is never called. |
 | P3 | An in-memory store. The one MongoDB lookup test reads an empty result. |
 | P4 | A plan that only filters rows, so nothing is sorted. |
@@ -546,5 +570,7 @@ numbers matched a separate calculation.
 - **Second round:** real Gemini models, asked through the backend directly instead
   of the page. That took about 340 small AI calls and cost roughly $0.80. Only
   made-up sales data was sent.
-- **Not checked:** the real database and file storage, signed-in use, a full PDF
-  question, and how good PDF chat answers are with a new model.
+- **After fixing P1:** PDF chat, a quiz and summaries, asked through the backend
+  with real Gemini. See [P1](#p1-the-main-gemini-model-is-gone).
+- **Not checked:** the real database and file storage, signed-in use, and a full
+  PDF question in the agent.

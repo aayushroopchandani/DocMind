@@ -12,6 +12,8 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_openai import ChatOpenAI
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from config.settings import settings
+
 from ..models.plans import PLANNER_PROMPT_VERSION, PlanProposal
 from ..models.runs import StageTokenUsage, TokenUsage
 from ..observability import measure_llm_call
@@ -168,7 +170,7 @@ class AnalysisPlanner(Protocol):
 def planning_model_name() -> str:
     return os.getenv(
         "DATA_ANALYSIS_PLANNER_MODEL",
-        "google/gemini-2.5-flash",
+        settings.main_llm_model,
     )
 
 

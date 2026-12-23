@@ -115,7 +115,7 @@ Candidate count scales with the number of selected PDFs (`RETRIEVAL_CANDIDATES_P
 
 ### 6. Streaming generation
 
-Main model: Gemini 2.5 Flash (streaming) via OpenRouter.
+Main model: Gemini 3.5 Flash-Lite (streaming) via OpenRouter.
 
 Prompt contract (`utils/prompts.py`):
 

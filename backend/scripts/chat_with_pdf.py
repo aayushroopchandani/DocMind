@@ -74,7 +74,7 @@ NOT_FOUND_PHRASE = "I could not find this information in the selected documents.
 @lru_cache(maxsize=1)
 def get_main_llm() -> ChatOpenAI:
     return ChatOpenAI(
-        model="google/gemini-2.5-flash",
+        model=settings.main_llm_model,
         base_url="https://openrouter.ai/api/v1",
         api_key=os.getenv("OPENROUTER_API_KEY"),
         streaming=True,

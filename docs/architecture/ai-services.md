@@ -72,7 +72,7 @@ Nothing here invents capabilities — every section maps to code under `backend/
 | | |
 | --- | --- |
 | **Purpose** | Stream a grounded Markdown investigation with inline citations across one or more PDFs |
-| **Main LLM** | `google/gemini-2.5-flash` via OpenRouter (streaming) |
+| **Main LLM** | `google/gemini-3.5-flash-lite` via OpenRouter (streaming), set by `MAIN_LLM_MODEL` |
 | **Utility LLM** | `google/gemini-2.5-flash-lite` (rewrite, summary, metadata) |
 | **Entry point** | `ask_question()` async generator |
 | **Code** | `backend/scripts/chat_with_pdf.py` |
@@ -213,7 +213,7 @@ These are documented honestly in the root README and [data-analysis-agent.md](./
 
 | Role | Model | Provider path |
 | --- | --- | --- |
-| Streaming answers (research agent) | Gemini 2.5 Flash | OpenRouter |
+| Streaming answers (research agent) | `MAIN_LLM_MODEL` (default Gemini 3.5 Flash-Lite) | OpenRouter |
 | Utilities (rewrite, intent helpers, lite tasks) | Gemini 2.5 Flash-Lite | OpenRouter |
 | Summarization (configurable) | `SUMMARY_MODEL` / `SUMMARY_UTILITY_MODEL` | OpenRouter |
 | Table discovery summaries | `DATA_ANALYSIS_TABLE_SUMMARY_MODEL` (default Flash-Lite) | OpenRouter |
