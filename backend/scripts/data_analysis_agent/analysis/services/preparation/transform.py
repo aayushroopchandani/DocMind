@@ -19,7 +19,13 @@ from ...models import (
     TransformationSummary,
 )
 from ..profiling.inference import is_missing, normalize_text, parse_period
-from ..profiling.rules import FOOTNOTE_RE, TOTAL_RE
+from ..profiling.rules import TOTAL_RE
+from ..profiling.shape import (
+    every_row_counts,
+    is_blank_row,
+    is_footnote_row,
+    is_repeated_header_row,
+)
 from ..units import resolved_row_unit, table_unit_hint
 from .recipe import CleaningRecipe
 
@@ -142,26 +148,6 @@ def _row_text(row: dict[str, Any], keys: tuple[str, ...]) -> str:
     )
 
 
-def _is_repeated_header(
-    row: dict[str, Any],
-    table: TabularDataset,
-) -> bool:
-    present = 0
-    matched = 0
-    for column in table.columns:
-        value = row.get(column.key)
-        if is_missing(value):
-            continue
-        present += 1
-        normalized = normalize_text(value).casefold()
-        if normalized in {
-            normalize_text(column.key).casefold(),
-            normalize_text(column.label).casefold(),
-        }:
-            matched += 1
-    return present >= 2 and (matched / present) >= 0.60
-
-
 def _row_digest(row: dict[str, Any]) -> str:
     encoded = json.dumps(
         row,
@@ -267,9 +253,18 @@ class DeterministicDatasetTransformer:
             operation: 0 for operation in TransformationOperation
         }
 
+        remove_duplicates = not every_row_counts(table)
         for source_index, row in enumerate(table.rows):
             text = _row_text(row, column_keys)
-            if _is_repeated_header(row, table):
+            if is_blank_row(row, table):
+                excluded.append(
+                    ExcludedSourceRow(
+                        source_row_index=source_index,
+                        reason="blank_row",
+                    )
+                )
+                continue
+            if is_repeated_header_row(row, table):
                 header_count += 1
                 operation_counts[
                     TransformationOperation.REMOVE_REPEATED_HEADERS
@@ -281,7 +276,7 @@ class DeterministicDatasetTransformer:
                     )
                 )
                 continue
-            if text and FOOTNOTE_RE.search(text):
+            if is_footnote_row(row, table):
                 operation_counts[
                     TransformationOperation.SEPARATE_FOOTNOTES
                 ] += 1
@@ -301,7 +296,7 @@ class DeterministicDatasetTransformer:
                 )
                 continue
             digest = _row_digest(row)
-            if digest in seen_rows:
+            if remove_duplicates and digest in seen_rows:
                 duplicate_count += 1
                 operation_counts[
                     TransformationOperation.REMOVE_EXACT_DUPLICATES

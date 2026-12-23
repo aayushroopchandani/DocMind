@@ -4,15 +4,14 @@ Checked on 23 December 2026 at commit `5ac7153`, first with a scripted AI and
 then with real Gemini models. [remaining.md](../remaining.md) is mostly about
 Edit mode and covers none of these problems.
 
-**In short:** P1 to P6 are fixed. PDF chat, topic quizzes and summaries work
-again, and the agent now gives its first answers. With real Gemini, 10 of 21
-questions came back right. P8 stopped 6 of the others and P7 stopped 3.
+**In short:** P1 to P10 and P12 are fixed. PDF chat, topic quizzes and summaries
+work again. With real Gemini, the agent got all 16 [data questions](#the-20-test-questions)
+right, using the project's own code without workarounds.
 
-**Watch out:** questions by month can show wrong dates and totals without any
-warning ([P31](#p31-dates-are-read-wrong)).
-
-There is a good reason to go on. With P1 to P8 and P12 worked around in a test
-copy, real Gemini got all 16 data questions right, in about 8 seconds each.
+**Watch out:** three kinds of sheet still give a wrong total without any warning:
+dates by month ([P31](#p31-dates-are-read-wrong)), a Total row under the table
+([P33](#p33-a-total-row-counts-twice)) and an empty row in the middle
+([P34](#p34-rows-below-an-empty-row-are-ignored)).
 
 Each problem is marked **Tested** (seen happening) or **Read** (found in the
 code, not run).
@@ -34,14 +33,16 @@ Work from top to bottom. Tick a box when the problem is fixed and has a test.
 
 **Step 2: wrong or missing answers**
 
-- [ ] [P7. Normal wording is rejected](#p7-normal-wording-is-rejected)
-- [ ] [P8. A suggested write blocks the whole answer](#p8-a-suggested-write-blocks-the-whole-answer)
+- [x] [P7. Normal wording is rejected](#p7-normal-wording-is-rejected)
+- [x] [P8. A suggested write blocks the whole answer](#p8-a-suggested-write-blocks-the-whole-answer)
 - [ ] [P31. Dates are read wrong](#p31-dates-are-read-wrong)
+- [ ] [P33. A Total row counts twice](#p33-a-total-row-counts-twice)
+- [ ] [P34. Rows below an empty row are ignored](#p34-rows-below-an-empty-row-are-ignored)
 - [ ] [P32. One odd cell stops the whole sheet](#p32-one-odd-cell-stops-the-whole-sheet)
-- [ ] [P9. Identical rows are deleted](#p9-identical-rows-are-deleted)
-- [ ] [P10. One selected cell replaces the whole table](#p10-one-selected-cell-replaces-the-whole-table)
+- [x] [P9. Identical rows are deleted](#p9-identical-rows-are-deleted)
+- [x] [P10. One selected cell replaces the whole table](#p10-one-selected-cell-replaces-the-whole-table)
 - [ ] [P11. A busy AI service looks like a bad question](#p11-a-busy-ai-service-looks-like-a-bad-question)
-- [ ] [P12. Slow questions start over](#p12-slow-questions-start-over)
+- [x] [P12. Slow questions start over](#p12-slow-questions-start-over)
 - [ ] [P13. The Approve button is refused](#p13-the-approve-button-is-refused)
 - [ ] [P14. Approved plans never start](#p14-approved-plans-never-start)
 - [ ] [P15. Repeated calculations show no table](#p15-repeated-calculations-show-no-table)
@@ -126,7 +127,7 @@ in P11, and one was still running when the test stopped.
 - **Why:** before it contacted the AI, LangChain unfolded the whole plan format.
   The format refers to itself in many places, so that takes about 62 trillion
   steps.
-- **What changed:** `JsonPlanner` in [`planner.py:182`](../backend/scripts/data_analysis_agent/runtime/planning/planner.py#L182)
+- **What changed:** `JsonPlanner` in [`planner.py:201`](../backend/scripts/data_analysis_agent/runtime/planning/planner.py#L201)
   asks the model for JSON directly. `PlanProposal` still checks every reply and
   refuses a bad one.
 
@@ -178,7 +179,7 @@ in P11, and one was still running when the test stopped.
 - **Why:** the plan used `compose_response`, a step that nothing can run yet.
 - **What changed:** Gemini is only offered steps that can run. The step is gone
   from [`capabilities.py:15`](../backend/scripts/data_analysis_agent/runtime/models/capabilities.py#L15)
-  and hidden in [`planner.py:120`](../backend/scripts/data_analysis_agent/runtime/planning/planner.py#L120).
+  and hidden in [`planner.py:135`](../backend/scripts/data_analysis_agent/runtime/planning/planner.py#L135).
   [P21](#p21-written-answers) brings it back.
 
 ### Tests and results for P2 to P6
@@ -207,7 +208,7 @@ was compared with a separate calculation.
 
 **Step 1 is done:** "Show sales by region" gives the right totals with a real Gemini
 model on a sheet with a date column, and one automated test runs that whole path.
-It just doesn't work every time until P8 is fixed.
+P7 and P8, which stopped some of these, are fixed now.
 
 ---
 
@@ -215,43 +216,32 @@ It just doesn't work every time until P8 is fixed.
 
 ### P7. Normal wording is rejected
 
-**Tested** with the [20 questions](#the-20-test-questions) at the end.
+**Fixed** on 23 December 2026.
 
-- **What happens:** "What is the total sales by region?" stops if the column is
+- **What happened:** "What is the total sales by region?" stopped if the column is
   called "Sales".
-- **Where:** [`requirements/validation.py:84`](../backend/scripts/data_analysis_agent/analysis/services/requirements/validation.py#L84)
-  and [line 158](../backend/scripts/data_analysis_agent/analysis/services/requirements/validation.py#L158),
-  and [`matcher.py:343`](../backend/scripts/data_analysis_agent/analysis/services/assessment/matcher.py#L343)
-- **Why:** fixed word rules turn "total sales" or "region please" into columns
-  that must exist, whatever the AI says. Matching is too strict as well. "Sales"
-  against a "Sales" column scores 0.803 and needs 0.82, because the internal key
-  `c_0002` is added to the name.
-- **Fix:** when a sheet is open, let the planner see its real columns. That takes
-  two changes, both tested:
-  1. In `_readiness` ([`runner.py:534`](../backend/scripts/data_analysis_agent/analysis/services/assessment/runner.py#L534)),
-     don't stop on these rules.
-  2. In [`selection.py:425`](../backend/scripts/data_analysis_agent/analysis/services/preparation/selection.py#L425),
-     always include the open sheet. Today it is dropped when no word matches a
-     column.
-
-  Also compare names without the internal key.
+- **Why:** fixed word rules turned "total sales" into a column that must exist,
+  whatever the AI said.
+- **What changed:** for a question about the open sheet, the planner now gets the
+  question and the real columns, and decides itself ([`sources.py`](../backend/scripts/data_analysis_agent/analysis/services/sources.py)).
+  If the sheet doesn't hold the answer, it says what is missing. It looks at the
+  columns twice before it gives up, because Gemini sometimes claimed that a column was
+  missing when it was there.
+- **Fixed as well:** a sheet with several tables or loose notes, and "profit margin per
+  region". Gemini's plan for the margin was refused twice, and it averaged the margins
+  of single rows instead of dividing the totals.
+- **Tests:** `NormalWordingTests` and `WholeAnswerPathTests` in [`test_data_analysis_answer_path.py`](../backend/tests/test_data_analysis_answer_path.py).
 
 ### P8. A suggested write blocks the whole answer
 
-**Tested** with real Gemini.
+**Fixed** on 23 December 2026.
 
-- **What happens:** Ask is the page's default mode. If the AI adds "write this to
-  the sheet" to a good plan, the whole answer is refused with "Ask mode cannot
-  create artifacts or modify workbooks". `gemini-3.5-flash-lite` did this on 8 of
-  16 questions, `gemini-3.8-flash` on none.
-- **Where:** [`validation.py:680`](../backend/scripts/data_analysis_agent/runtime/planning/validation.py#L680)
-- **Fix:** in Ask mode, drop the suggested write and keep the calculation, for
-  example in `_draft` ([`service.py:516`](../backend/scripts/data_analysis_agent/runtime/planning/service.py#L516)).
-  Nothing gets written either way. In the test copy, 7 of those 8 questions then
-  came out right, and the last one did once P7 was fully fixed.
-- **Watch out:** don't explain it in the plan's `assumptions`. With more than 2 of
-  those, a plan waits for approval ([`contracts.py:99`](../backend/scripts/data_analysis_agent/runtime/planning/contracts.py#L99)),
-  and approved plans never start (P14). This happened when the fix was tried.
+- **What happened:** Ask is the page's default mode. If the AI added "write this to the
+  sheet" to a good plan, the whole answer was refused.
+- **What changed:** Ask and Analyse mode drop the suggested write and keep the
+  calculation ([`canonicalization.py`](../backend/scripts/data_analysis_agent/runtime/planning/canonicalization.py)). If
+  the question itself asked for a write, the user hears that the sheet didn't change.
+- **Tests:** `SuggestedWriteTests` in [`test_data_analysis_answer_path.py`](../backend/tests/test_data_analysis_answer_path.py).
 
 ### P31. Dates are read wrong
 
@@ -272,6 +262,29 @@ blank numbers of P5 used to hide it.
 - **Fix:** turn date cells into real dates when the sheet arrives. The page already
   marks which cells are dates. For text, look for a full date first.
 
+### P33. A Total row counts twice
+
+**Tested** with real Gemini. This one gives wrong answers without any warning.
+
+- **What happens:** eight sales add up to 715, with a "Total" row of 715 right under
+  them. "What is the total of all sales?" gives 1430, and "Show sales by region" lists
+  "Total" as a region. With an empty row above the Total row, the answer is right.
+- **Why:** cleaning marks the row as a total, but nothing tells the planner to leave it
+  out.
+- **Fix:** leave out rows that are marked as a total, unless the question asks for them.
+
+### P34. Rows below an empty row are ignored
+
+**Tested** with real Gemini. This one gives wrong answers without any warning.
+
+- **What happens:** with an empty row in the middle of the table, only the rows above it
+  count.
+- **Where:** `_dataset_snapshots` in [`workbook_context.py`](../backend/scripts/data_analysis_agent/runtime/services/workbook_context.py)
+- **Why:** an empty row splits the sheet into two tables, and the second one has no
+  column names.
+- **Fix:** join a part without column names to the table above it if the columns line
+  up. Keep a Total row out of it (P33).
+
 ### P32. One odd cell stops the whole sheet
 
 **Tested** with a scripted AI.
@@ -283,8 +296,8 @@ blank numbers of P5 used to hide it.
   column.
 - **Also:** some values change without a warning. "Maybe" in a Yes/No column counts
   as No if the sheet needs cleaning, and codes such as `02104` lose the zero.
-- **Where:** [`runner.py:501`](../backend/scripts/data_analysis_agent/analysis/services/preparation/runner.py#L501),
-  [`transform.py:368`](../backend/scripts/data_analysis_agent/analysis/services/preparation/transform.py#L368)
+- **Where:** [`runner.py:566`](../backend/scripts/data_analysis_agent/analysis/services/preparation/runner.py#L566),
+  [`transform.py:363`](../backend/scripts/data_analysis_agent/analysis/services/preparation/transform.py#L363)
   and [`inference.py:250`](../backend/scripts/data_analysis_agent/analysis/services/profiling/inference.py#L250)
 - **Fix:** only stop when the question needs that column, and say which cell is the
   problem. Keep long IDs and codes with a leading zero as text, and leave "Maybe"
@@ -292,25 +305,28 @@ blank numbers of P5 used to hide it.
 
 ### P9. Identical rows are deleted
 
-**Tested.** This one gives wrong answers without any warning.
+**Fixed** on 23 December 2026.
 
-- **What happens:** two North sales of 100 and one South sale of 50 give
-  North = 100. The right answer is 200.
-- **Where:** [`recipe.py:276`](../backend/scripts/data_analysis_agent/analysis/services/preparation/recipe.py#L276)
-- **Why:** the cleaning step removes repeated rows from every source. In a
-  spreadsheet without an order number, repeated rows are often real.
-- **Fix:** keep all rows from spreadsheets, and tell the user if some are
-  identical.
+- **What happened:** two North sales of 100 and one South sale of 50 gave North = 100.
+  The right answer is 200.
+- **What changed:** every row of a sheet with data in it counts, and the user hears it
+  if some are identical ([`shape.py`](../backend/scripts/data_analysis_agent/analysis/services/profiling/shape.py)). A
+  product called "Note 10" was taken for a footnote and left out. That is fixed too.
+  Tables from PDFs are cleaned as before.
+- **Checked with real Gemini:** North 200 and South 50. Asked "without duplicate rows",
+  it gave 100 and 50.
+- **Tests:** `RepeatedRowTests` and `WholeAnswerPathTests` in [`test_data_analysis_answer_path.py`](../backend/tests/test_data_analysis_answer_path.py).
 
 ### P10. One selected cell replaces the whole table
 
-**Tested.**
+**Fixed** on 23 December 2026. Tested with the page's own code, but not yet by clicking
+in the real page.
 
-- **What happens:** after clicking a cell, the agent receives only that cell.
-  With C7 selected, it got one empty cell instead of the table.
-- **Where:** [`workbook-snapshot.ts:179`](../frontend/my-app/lib/data-analysis/workbook-snapshot.ts#L179)
-- **Fix:** treat a single cell as "nothing selected" and send the whole table.
-  Show the range that will be used.
+- **What happened:** after clicking a cell, the agent received only that cell.
+- **What changed:** a single cell now counts as "nothing selected", so the whole table
+  is sent ([`range-label.ts`](../frontend/my-app/lib/data-analysis/range-label.ts)).
+  "Using:" above the question box shows the picked cells or "Whole sheet".
+- **Test:** `npm run verify:picked-range` in `frontend/my-app`.
 
 ### P11. A busy AI service looks like a bad question
 
@@ -331,19 +347,14 @@ blank numbers of P5 used to hide it.
 
 ### P12. Slow questions start over
 
-**Tested**, once by chance with real Gemini and then on purpose with a scripted
-AI.
+**Fixed** on 23 December 2026.
 
-- **What happens:** the worker renews its claim on a question every 20 seconds.
-  If the calculation is running at that moment, the question starts again from the
-  beginning. That costs time and AI calls, and a long calculation never finishes.
-- **Where:** `transition` in [`state_machine.py:854`](../backend/scripts/data_analysis_agent/runtime/services/state_machine.py#L854)
-  and `_execute_plan` in [`worker.py:1211`](../backend/scripts/data_analysis_agent/runtime/services/worker.py#L1211)
-- **Why:** the worker gives up its claim when the plan is queued and doesn't take
-  it back when the calculation starts, so the next renewal fails.
-- **Fix:** save the worker and its claim on the run again when the run goes from
-  "waiting" to "active". Tested with a renewal every second: before, a question
-  restarted 19 times without finishing. After, it finished on the first try.
+- **What happened:** the worker renews its claim on a question every 20 seconds. If the
+  calculation was running at that moment, the question started again from the beginning.
+- **What changed:** the worker keeps its claim until the calculation ends
+  ([`worker.py`](../backend/scripts/data_analysis_agent/runtime/services/worker.py)).
+- **Test:** `test_a_slow_calculation_does_not_start_over` in
+  [`test_data_analysis_phase9_lifecycle.py`](../backend/tests/test_data_analysis_phase9_lifecycle.py).
 
 ### P13. The Approve button is refused
 
@@ -351,8 +362,8 @@ AI.
 
 - **What happens:** Approve replies "workbook changed after plan generation",
   even when nothing changed.
-- **Where:** [`analysis-run-provider.tsx:428`](../frontend/my-app/components/data-analysis/analysis-run-provider.tsx#L428)
-  and [`service.py:744`](../backend/scripts/data_analysis_agent/runtime/planning/service.py#L744)
+- **Where:** [`analysis-run-provider.tsx:436`](../frontend/my-app/components/data-analysis/analysis-run-provider.tsx#L436)
+  and [`service.py:830`](../backend/scripts/data_analysis_agent/runtime/planning/service.py#L830)
 - **Why:** the page always sends the sheet's version. The backend only expects it
   for plans that write to the sheet.
 - **Fix:** only send it for plans that write to the sheet.
@@ -400,7 +411,9 @@ AI.
   show what is missing, and there is no way to reply.
 - **Where:** [`agent-activity-bar.tsx:47`](../frontend/my-app/components/data-analysis/activity/agent-activity-bar.tsx#L47)
   and [`ai-analyst-panel.tsx`](../frontend/my-app/components/data-analysis/analyst/ai-analyst-panel.tsx)
-- **Fix:** show what the agent couldn't find and let the user ask again.
+- **Partly done with P7:** the page now has a place that shows the agent's reason. That
+  wasn't checked in the real page yet.
+- **Fix:** correct the status bar and let the user ask again.
 
 ### P18. The suggestion buttons don't work
 
@@ -408,9 +421,10 @@ AI.
 
 - **What happens:** "Summarise this sheet", "Find missing values", "Create a
   formula" and "Compare selected columns" all stop without an answer.
-- **Where:** [`ai-analyst-panel.tsx:50`](../frontend/my-app/components/data-analysis/analyst/ai-analyst-panel.tsx#L50)
-- **Why:** none of them names a column, so P7 stops them.
-- **Fix:** P7 first. All four then finish, but what they show changes from run to
+- **Where:** [`ai-analyst-panel.tsx:51`](../frontend/my-app/components/data-analysis/analyst/ai-analyst-panel.tsx#L51)
+- **Why:** none of them names a column, so P7 stopped them. They weren't tried again
+  since P7 was fixed.
+- **Fix:** in the test copy all four finished, but what they showed changed from run to
   run, because the AI has to guess. Suggestions built from the open sheet, such as
   "Show Sales by Region", would be clearer. "Find missing values" should also say
   that nothing is missing, instead of "No rows".
@@ -450,7 +464,7 @@ table. Then turn `compose_response` back on:
 
 1. Let the engine run it ([`contracts.py:32`](../backend/scripts/data_analysis_agent/runtime/execution/contracts.py#L32)).
 2. Offer it again ([`capabilities.py:15`](../backend/scripts/data_analysis_agent/runtime/models/capabilities.py#L15)).
-3. In [`planner.py`](../backend/scripts/data_analysis_agent/runtime/planning/planner.py#L120), take
+3. In [`planner.py`](../backend/scripts/data_analysis_agent/runtime/planning/planner.py#L135), take
    `ComposeResponseStep` off the hidden steps and "written answers" off the list of
    things the agent can't do.
 
@@ -519,7 +533,7 @@ allows 4 PDFs ([`settings.py:49`](../backend/config/settings.py#L49)).
 ### P27. One source per question
 
 **Read.** A question sends either the open sheet or one PDF
-([`analysis-run-provider.tsx:356`](../frontend/my-app/components/data-analysis/analysis-run-provider.tsx#L356)),
+([`analysis-run-provider.tsx:364`](../frontend/my-app/components/data-analysis/analysis-run-provider.tsx#L364)),
 so the agent can't compare the two. Leave this until charts work for both.
 
 **Step 4 is done when** a table from a PDF becomes a chart.
@@ -585,12 +599,12 @@ The tests for P2 to P6 use the real parts instead.
 Use these to check Step 2. The sheet had 36 rows and the columns Month, Region,
 Product, Units, Price, Sales, Cost and Profit.
 
-"Word rules today" shows what P7 does to a question, even when the AI understands
-it perfectly. "Real Gemini" is one run of all 20 questions with
-`gemini-3.5-flash-lite` and P1 to P8 and P12 worked around. "Right" means the
-numbers matched a separate calculation.
+"Old word rules" shows what P7 did to a question, even when the AI understood it
+perfectly. "Real Gemini" is the fixed code with `gemini-3.5-flash-lite` for 1 to 16, and
+the earlier test copy for 17 to 20. "Right" means the numbers matched a separate
+calculation.
 
-| # | Question | Word rules today | Real Gemini |
+| # | Question | Old word rules | Real Gemini |
 | --- | --- | --- | --- |
 | 1 | What is the total sales by region? | Stops: "total sales" | Right |
 | 2 | Show sales by region | Passes | Right |
@@ -629,5 +643,9 @@ numbers matched a separate calculation.
   page, with real Gemini. See [the results](#tests-and-results-for-p2-to-p6).
   Together with a short trial of the P8 fix, that took 86 small AI calls and cost
   about $0.19.
-- **Not checked:** the real database and file storage, signed-in use, and a full
+- **After fixing P7 to P10 and P12:** the 16 data questions through the backend with real
+  Gemini. The first run gave 14 of 16. After fixing the bar chart and profit margin
+  questions, it gave 16 of 16. With questions the sheet can't answer and awkward sheets,
+  that took 130 small AI calls and cost about $0.36.
+- **Not checked:** the real page after P10, the real database and file storage, signed-in use, and a full
   PDF question in the agent.

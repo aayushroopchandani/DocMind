@@ -16,8 +16,8 @@ import { useWorkspace } from "@/components/data-analysis/workspace-provider";
 /**
  * Compact chips describing what the analyst is "looking at".
  *
- * For spreadsheets that is the workbook, worksheet and cell selection
- * (streamed from Univer's events). For PDFs it is the document, the current
+ * For spreadsheets that is the workbook, worksheet and the cells that will be
+ * used (streamed from Univer's events). For PDFs it is the document, the current
  * page out of the total, and the user's text selection when one exists (read
  * through the app-level PDF controller).
  */
@@ -100,10 +100,10 @@ export function AnalystContextChips() {
           {worksheetName}
         </Badge>
       ) : null}
-      {selectedRange ? (
+      {worksheetName ? (
         <Badge variant="outline" className="gap-1 tabular-nums">
           <SquareDashedMousePointer />
-          {selectedRange}
+          {selectedRange ?? "Whole sheet"}
         </Badge>
       ) : null}
     </div>

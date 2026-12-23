@@ -212,12 +212,13 @@ class PlanningContextBuilder:
                     workbook_revision=source.workbook_revision,
                     snapshot_hash=source.snapshot_hash,
                 )
-                existing = guards.get(guard.target_key)
-                if existing is not None and existing != guard:
+                # A sheet can hold several tables, each with a hash of its own cells.
+                # They belong together while the workbook's version is the same.
+                existing = guards.setdefault(guard.target_key, guard)
+                if existing.workbook_revision != guard.workbook_revision:
                     raise PlanningContextError(
                         "one workbook target has conflicting immutable versions"
                     )
-                guards[guard.target_key] = guard
         input_tuple = tuple(inputs)
         context = PlanningContext(
             run_id=run.run_id,

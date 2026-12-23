@@ -1143,12 +1143,25 @@ class DurableAnalysisWorker:
             )
             return
         if admission is ExecutionAdmission.QUEUE:
+            # With an engine here, this worker goes straight on with the
+            # calculation, so the run stays active and the worker keeps its claim.
+            # A waiting run has no worker: the next renewal of the claim would
+            # fail, and the question would start over from the beginning.
+            status = (
+                AnalysisRunStatus.ACTIVE
+                if self._execution_service is not None
+                else AnalysisRunStatus.WAITING
+            )
             await self._state_machine.transition(
                 user_id=run.user_id,
                 run_id=run.run_id,
-                target_status=AnalysisRunStatus.WAITING,
+                target_status=status,
                 target_phase=AnalysisRunPhase.EXECUTION,
-                outcome=AnalysisRunOutcome.QUEUED_FOR_EXECUTION,
+                outcome=(
+                    AnalysisRunOutcome.QUEUED_FOR_EXECUTION
+                    if status is AnalysisRunStatus.WAITING
+                    else None
+                ),
                 event_type=AnalysisEventType.EXECUTION_QUEUED,
                 payload=payload,
                 deduplication_key=f"attempt-{lease_attempt}:execution-queued",
@@ -1169,7 +1182,7 @@ class DurableAnalysisWorker:
                 plan_step_count=len(plan.steps),
                 duration_ms=planning_elapsed_ms,
                 outcome=AnalysisRunOutcome.QUEUED_FOR_EXECUTION.value,
-                status=AnalysisRunStatus.WAITING.value,
+                status=status.value,
             )
             await self._execute_plan(
                 run=run,
@@ -1219,9 +1232,8 @@ class DurableAnalysisWorker:
         """Drain one queued plan through the native engine.
 
         Phase 9.8 replaces this inline drain with durable stage scheduling. The
-        boundary is already correct: the run is durably marked queued before any
-        work starts, so a crash here leaves a record to resume from rather than
-        a silently lost run.
+        worker keeps its claim on the run until the calculation ends. After a
+        crash the claim runs out, and another worker takes the run over.
         """
 
         if self._execution_service is None:

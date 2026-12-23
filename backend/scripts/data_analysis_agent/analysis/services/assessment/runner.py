@@ -44,6 +44,7 @@ from ...repositories.assessment_metadata import (
     AssessmentMetadataRepositoryError,
     TableAssessmentMetadata,
 )
+from ..sources import open_sheet_is_the_source
 from .matcher import AmbiguityCandidate, DeterministicEvidenceMatcher
 from .resolver import AmbiguityDecision, AmbiguityResolver
 from .rules import contains_phrase, lexical_score, normalized_phrase
@@ -540,6 +541,9 @@ def _readiness(
     profiles: DatasetProfiles,
     combination_coverage: tuple[RequirementCombinationCoverage, ...] = (),
 ) -> ReadinessDecision:
+    if open_sheet_is_the_source(requirements, evidence, profiles):
+        # The planner decides, because it sees the sheet's real columns.
+        return ReadinessDecision.READY
     if not requirements.source_evidence_required:
         # Synthetic generation and schema/profile-only requests need a stable
         # workbook context, but their requested outputs must not be searched
@@ -799,9 +803,18 @@ class EvidenceAssessmentRunner:
             metadata=metadata,
             facts=facts,
         )
+        # The planner settles these for an open sheet, so an extra AI call would
+        # change nothing.
+        ask_about_ambiguities = bool(
+            matched.ambiguities
+        ) and not open_sheet_is_the_source(
+            effective_requirements,
+            evidence,
+            profiles,
+        )
         resolutions = {}
         resolution_failed = False
-        if matched.ambiguities:
+        if ask_about_ambiguities:
             try:
                 resolutions = await self._resolver.resolve(matched.ambiguities)
             except Exception:
@@ -835,7 +848,7 @@ class EvidenceAssessmentRunner:
             deterministic_match_count=matched.deterministic_match_count,
             ambiguity_candidate_count=len(matched.ambiguities),
             ambiguity_resolved_count=resolved_count,
-            ambiguity_llm_used=bool(matched.ambiguities),
+            ambiguity_llm_used=ask_about_ambiguities,
             facts=facts,
         )
         if not metadata_load_failed and not resolution_failed:

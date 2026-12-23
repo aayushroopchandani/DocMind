@@ -8,6 +8,7 @@ from typing import Any
 
 from scripts.data_analysis_agent.runtime.models.datasets import (
     DatasetColumn,
+    DatasetSourceType,
     PdfTableLocator,
     TabularDataset,
 )
@@ -19,7 +20,12 @@ from ...models import (
     SemanticRole,
     TableOrientation,
 )
-from .inference import is_missing, normalize_text, parse_period
+from .inference import (
+    is_missing,
+    normalize_text,
+    observe_value,
+    parse_period,
+)
 from .rules import FOOTNOTE_RE, METRIC_LABEL_RE, NUMERIC_TYPES, TOTAL_RE
 from .statistics import rounded
 
@@ -63,40 +69,87 @@ def _row_labels(row: dict[str, Any], columns: Sequence[DatasetColumn]) -> list[s
     ]
 
 
-def _repeated_header_row(
-    row: dict[str, Any],
-    columns: Sequence[DatasetColumn],
-) -> bool:
-    present = 0
+def every_row_counts(table: TabularDataset) -> bool:
+    """Tell whether the rows are what the user entered, as in a spreadsheet.
+
+    A PDF table is cut out of a page, so some of its rows are only layout. In a
+    spreadsheet, two identical sales are two sales. A row with a number in it is
+    never left out there, or a total would be wrong without any warning.
+    """
+
+    source_type = getattr(table, "source_type", DatasetSourceType.PDF_TABLE)
+    return source_type != DatasetSourceType.PDF_TABLE
+
+
+def is_blank_row(row: dict[str, Any], table: TabularDataset) -> bool:
+    """Tell whether a spreadsheet row is only a gap between other rows.
+
+    With a single column, an empty cell is a missing value and not a gap.
+    """
+
+    return (
+        every_row_counts(table)
+        and len(table.columns) > 1
+        and not _row_labels(row, table.columns)
+    )
+
+
+def is_repeated_header_row(row: dict[str, Any], table: TabularDataset) -> bool:
     matched = 0
-    for column in columns:
+    others: list[tuple[DatasetColumn, Any]] = []
+    for column in table.columns:
         value = row.get(column.key)
         if is_missing(value):
             continue
-        present += 1
         normalized = normalize_text(value).casefold()
         if normalized in {
             normalize_text(column.key).casefold(),
             normalize_text(column.label).casefold(),
         }:
             matched += 1
-    return present >= 2 and (matched / present) >= 0.60
+        else:
+            others.append((column, value))
+    present = matched + len(others)
+    if present < 2 or (matched / present) < 0.60:
+        return False
+    return not every_row_counts(table) or not any(
+        (observation := observe_value(value, label=column.label)) is not None
+        and observation.numeric is not None
+        for column, value in others
+    )
+
+
+def is_footnote_row(row: dict[str, Any], table: TabularDataset) -> bool:
+    labels = _row_labels(row, table.columns)
+    if not labels or not FOOTNOTE_RE.search(" ".join(labels)):
+        return False
+    # In a spreadsheet, "Note 10" can be a phone with its sales next to it. A real
+    # note sits alone in its row.
+    is_alone = len(labels) == 1 and len(table.columns) > 1
+    return is_alone or not every_row_counts(table)
 
 
 def analyze_rows(table: TabularDataset) -> RowFeatures:
     repeated_headers = 0
     total_rows = 0
     footnote_rows = 0
+    data_rows: list[dict[str, Any]] = []
     for row in table.rows:
         labels = _row_labels(row, table.columns)
-        if _repeated_header_row(row, table.columns):
+        is_header = is_repeated_header_row(row, table)
+        is_footnote = is_footnote_row(row, table)
+        if is_header:
             repeated_headers += 1
         if any(TOTAL_RE.search(value) for value in labels):
             total_rows += 1
-        if labels and FOOTNOTE_RE.search(" ".join(labels)):
+        if is_footnote:
             footnote_rows += 1
+        if not (is_header or is_footnote or is_blank_row(row, table)):
+            data_rows.append(row)
     return RowFeatures(
-        duplicate_count=_duplicate_count(table.rows),
+        duplicate_count=_duplicate_count(
+            data_rows if every_row_counts(table) else table.rows
+        ),
         repeated_header_count=repeated_headers,
         total_or_subtotal_count=total_rows,
         footnote_like_count=footnote_rows,

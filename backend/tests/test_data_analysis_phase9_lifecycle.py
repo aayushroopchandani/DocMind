@@ -9,6 +9,7 @@ the original Phase 9 commit dropped.
 
 from __future__ import annotations
 
+import asyncio
 import unittest
 from uuid import uuid4
 
@@ -96,6 +97,7 @@ class WorkerAdmissionLifecycleTests(unittest.IsolatedAsyncioTestCase):
         worker_id: str,
         *,
         execution_service=None,
+        renew_seconds: int = 10,
     ):
         database = _Database()
         clock = _Clock()
@@ -149,7 +151,7 @@ class WorkerAdmissionLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 concurrency=1,
                 poll_seconds=0.01,
                 lease_seconds=30,
-                renew_seconds=10,
+                renew_seconds=renew_seconds,
                 recovery_batch_size=10,
             ),
             worker_id=worker_id,
@@ -237,6 +239,37 @@ class WorkerNativeExecutionTests(unittest.IsolatedAsyncioTestCase):
         payload = events[-1].payload
         self.assertTrue(payload["content_hash"])
         self.assertIn("polars", payload["engine_version"])
+
+    async def test_a_slow_calculation_does_not_start_over(self) -> None:
+        """P12 in docs/known-problems.md.
+
+        The worker renews its claim on a run now and then. While it was
+        calculating, it no longer had one, so the run started over.
+        """
+
+        renew_seconds = 1
+        calculations = 0
+
+        class SlowResolver(_ExecutionStubResolver):
+            async def resolve(self, **request):
+                nonlocal calculations
+                calculations += 1
+                await asyncio.sleep(renew_seconds + 0.3)
+                return await super().resolve(**request)
+
+        current, events = await WorkerAdmissionLifecycleTests()._run_worker(
+            ExecutionAdmission.QUEUE,
+            "worker-native-slow",
+            execution_service=NativeExecutionService(
+                resolver=SlowResolver(),
+                capabilities=ExecutorCapabilities(native_execution_ready=True),
+            ),
+            renew_seconds=renew_seconds,
+        )
+
+        self.assertEqual(current.status, AnalysisRunStatus.SUCCEEDED)
+        self.assertEqual(events[-1].event_type, AnalysisEventType.RUN_COMPLETED)
+        self.assertEqual(calculations, 1)
 
     async def test_an_execution_failure_fails_the_run_with_its_code(self) -> None:
         harness = WorkerAdmissionLifecycleTests()

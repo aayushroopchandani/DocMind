@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from textwrap import shorten
 from typing import Protocol
 
 from scripts.data_analysis_agent.analysis.models.preparation import (
@@ -26,6 +27,7 @@ from ..models.plans import (
     PlanProposal,
 )
 from ..models.runs import (
+    AnalysisMode,
     AnalysisRun,
     AnalysisRunPhase,
     RunIssueSummary,
@@ -53,6 +55,7 @@ from .contracts import (
     PlanningOutcome,
 )
 from .planner import (
+    CANNOT_ANSWER,
     AnalysisPlanner,
     PlannerInvocation,
     PlannerOutputError,
@@ -228,7 +231,11 @@ class AnalysisPlanningService:
                         failed_stages,
                     ),
                 )
-            report = _planner_schema_report(exc)
+            report = (
+                _second_look_report(context)
+                if exc.code == CANNOT_ANSWER
+                else _planner_schema_report(exc)
+            )
             draft = None
         reports.append(report)
 
@@ -291,6 +298,12 @@ class AnalysisPlanningService:
                             invocations,
                             failed_stages,
                         ),
+                    )
+                if exc.code == CANNOT_ANSWER:
+                    return _cannot_answer(
+                        str(exc),
+                        _sum_usage(invocations, failed_usages),
+                        _stage_usage(invocations, failed_stages),
                     )
                 report = _planner_schema_report(exc)
                 draft = None
@@ -364,6 +377,7 @@ class AnalysisPlanningService:
             plan=plan,
             admission=evaluate_admission(plan, context.capabilities).admission,
             reports=tuple(reports),
+            warnings=_unchanged_sheet_notice(context),
             token_usage=_sum_usage(invocations, failed_usages),
             token_usage_by_stage=_stage_usage(invocations, failed_stages),
         )
@@ -568,6 +582,38 @@ def _build_plan_data(
     return plan.model_dump(mode="python")
 
 
+def _second_look_report(context: PlanningContext) -> PlanValidationReport:
+    """Send the planner back to the real columns before it gives up.
+
+    Models sometimes say that the data has no sales column when it has one. That
+    would leave the user without an answer, so it takes two tries to give up.
+    """
+
+    labels = dict.fromkeys(
+        column.label
+        for dataset in context.input_datasets
+        for column in dataset.columns
+    )
+    columns = shorten(", ".join(labels), 300, placeholder=" and more")
+    return PlanValidationReport(
+        issues=(
+            PlanValidationIssue(
+                code=CANNOT_ANSWER,
+                layer=PlanValidationLayer.STRUCTURAL,
+                severity=PlanValidationSeverity.ERROR,
+                message=(
+                    "Check this again. If the columns hold what the question needs, "
+                    "or if it can be calculated from them, return the plan. "
+                    "Otherwise return cannot_answer again. "
+                    f"The columns are: {columns}"
+                ),
+                path="plan",
+                repairable=True,
+            ),
+        )
+    )
+
+
 def _planner_schema_report(exc: PlannerOutputError) -> PlanValidationReport:
     return PlanValidationReport(
         issues=tuple(
@@ -629,6 +675,46 @@ def _clarification(
         outcome=PlanningOutcome.CLARIFICATION_REQUIRED,
         reports=tuple(reports),
         clarification=question[:1_000],
+        token_usage=token_usage,
+        token_usage_by_stage=token_usage_by_stage,
+    )
+
+
+def _unchanged_sheet_notice(
+    context: PlanningContext,
+) -> tuple[RunIssueSummary, ...]:
+    """Say so when the question asks to write in the sheet and the mode never does."""
+
+    if (
+        context.mode is AnalysisMode.EDIT
+        or not context.requirements.workbook_context_required
+    ):
+        return ()
+    return (
+        RunIssueSummary(
+            code="sheet_not_changed",
+            message=(
+                f"{context.mode.value.title()} mode doesn't change your sheet, "
+                "so the result is only shown here."
+            ),
+        ),
+    )
+
+
+def _cannot_answer(
+    reason: str,
+    token_usage: TokenUsage,
+    token_usage_by_stage: dict[str, StageTokenUsage],
+) -> PlanningExecutionResult:
+    """Stop with the planner's own reason instead of answering something else."""
+
+    return PlanningExecutionResult(
+        outcome=PlanningOutcome.CLARIFICATION_REQUIRED,
+        # The run keeps its warnings, so the page can show this one.
+        warnings=(
+            RunIssueSummary(code=CANNOT_ANSWER, message=reason, retryable=False),
+        ),
+        clarification=reason,
         token_usage=token_usage,
         token_usage_by_stage=token_usage_by_stage,
     )

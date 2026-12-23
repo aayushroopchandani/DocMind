@@ -6,7 +6,6 @@ from typing import Any
 from scripts.data_analysis_agent.analysis.graph import build_data_analysis_graph
 from scripts.data_analysis_agent.analysis.models import (
     AnalysisOperation,
-    CompletionStatus,
     ExpectedDataType,
     ExtractedRequirement,
     ReadinessDecision,
@@ -161,9 +160,9 @@ class SpreadsheetParentGraphTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertNotIn("rows", normalization.model_dump())
 
-    async def test_missing_spreadsheet_column_requests_clarification_without_pdf_repair(
-        self,
-    ) -> None:
+    async def test_missing_spreadsheet_column_is_left_to_the_planner(self) -> None:
+        # The planner sees the sheet's real columns, so it can tell whether one of
+        # them answers the question. Until then, nothing is looked for in PDFs.
         handle = _dataset_handle()
         tabular = TabularDataset(
             dataset_id=handle.dataset_id,
@@ -218,16 +217,19 @@ class SpreadsheetParentGraphTests(unittest.IsolatedAsyncioTestCase):
 
         result = await graph.ainvoke(state)
 
-        self.assertEqual(result["phase"], AnalysisPhase.COMPLETED)
+        self.assertEqual(result["phase"], AnalysisPhase.PREPARED)
         self.assertEqual(
             result["evidence_assessment"].decision,
-            ReadinessDecision.NEEDS_CLARIFICATION,
+            ReadinessDecision.READY,
         )
         self.assertEqual(
-            result["augmented_evidence"].status,
-            CompletionStatus.SKIPPED,
+            [
+                item.source_dataset_ids
+                for item in result["normalization_result"].datasets
+            ],
+            [(handle.dataset_id,)],
         )
-        self.assertEqual(result["augmented_evidence"].attempts, ())
+        self.assertNotIn("augmented_evidence", result)
         self.assertEqual(text_spy.calls, 0)
         self.assertEqual(repair_spy.calls, 0)
         self.assertFalse(retrieval.inputs)

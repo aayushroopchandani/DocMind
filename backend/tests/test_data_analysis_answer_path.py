@@ -1,46 +1,50 @@
-"""What kept the data-analysis agent from answering any question.
+"""What kept the data-analysis agent from giving the right answer.
 
-docs/known-problems.md describes five problems, P2 to P6. They sat one behind the
-other, so every question failed. Each has its own tests here, and the last test
-sends one question through the whole backend, the way the page does.
+docs/known-problems.md describes these problems. P2 to P6 sat one behind the other,
+so every question failed. P7 and P8 stopped many questions, and P9 gave wrong
+totals. Each has its own tests here, and the last tests send questions through the
+whole backend, the way the page does.
 
-No test here calls a paid service. The AI replies come from a small server on
-this computer, and MongoDB is a temporary one (see tests/temporary_mongodb.py).
+No test here calls a paid service. See tests/whole_backend.py.
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
-import os
-import subprocess
-import sys
-import tempfile
-import time
 import unittest
 from collections import Counter
-from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
-from threading import Thread
 from typing import Any
 from uuid import uuid4
 
 import polars as pl
 from langchain_core.messages import AIMessage
 from motor.motor_asyncio import AsyncIOMotorClient
-from pymongo import MongoClient
 
 from db.indexes.analysis import ensure_analysis_indexes
-from db.models.structured_table import StructuredTable
-from scripts.data_analysis_agent.analysis.models import MaterializationType
+from scripts.data_analysis_agent.analysis.models import (
+    DatasetProfiles,
+    EvidencePackage,
+    MaterializationType,
+    RetrievedTableReference,
+)
+from scripts.data_analysis_agent.analysis.services.hydration import (
+    _pinned_dataset_reference,
+)
 from scripts.data_analysis_agent.analysis.services.preparation import (
     DeterministicDatasetTransformer,
     build_cleaning_recipe,
+    select_preparation_evidence,
 )
-from scripts.data_analysis_agent.analysis.services.profiling import inference
+from scripts.data_analysis_agent.analysis.services.profiling import (
+    DeterministicDatasetProfiler,
+    inference,
+)
+from scripts.data_analysis_agent.analysis.services.sources import (
+    open_sheet_is_the_source,
+)
 from scripts.data_analysis_agent.runtime.execution import NativeExecutionService
 from scripts.data_analysis_agent.runtime.execution.contracts import (
     NATIVE_SUPPORTED_OPERATIONS,
@@ -51,8 +55,8 @@ from scripts.data_analysis_agent.runtime.execution.native.engine import (
     result_content_hash,
 )
 from scripts.data_analysis_agent.runtime.models import (
-    WorkbookRangeSnapshot,
-    canonical_snapshot_hash,
+    DatasetColumn,
+    TabularDataset,
 )
 from scripts.data_analysis_agent.runtime.models.capabilities import (
     NATIVE_SPREADSHEET_OPERATIONS,
@@ -68,6 +72,7 @@ from scripts.data_analysis_agent.runtime.models.patches import (
 from scripts.data_analysis_agent.runtime.models.plans import (
     AggregateMetric,
     AggregateStep,
+    ArtifactWriteIntent,
     ComposeResponseStep,
     PlanDataType,
     PlanExecutor,
@@ -80,12 +85,16 @@ from scripts.data_analysis_agent.runtime.models.reservations import (
 )
 from scripts.data_analysis_agent.runtime.models.runs import AnalysisMode
 from scripts.data_analysis_agent.runtime.planning.context import _plan_column
+from scripts.data_analysis_agent.runtime.planning.contracts import PlanningOutcome
 from scripts.data_analysis_agent.runtime.planning.planner import (
     PLANNER_SYSTEM_PROMPT,
     JsonPlanner,
     PlannerOutputError,
     TypedAnalysisPlanner,
     _planner_output_contract,
+)
+from scripts.data_analysis_agent.runtime.planning.service import (
+    AnalysisPlanningService,
 )
 from scripts.data_analysis_agent.runtime.planning.validation import (
     AnalysisPlanValidator,
@@ -101,8 +110,16 @@ from scripts.data_analysis_agent.runtime.repositories.reservations import (
     SpatialReservationConflictError,
 )
 from tests.temporary_mongodb import temporary_mongodb_uri
-from tests.test_data_analysis_artifact_storage import InMemoryBlobStore
-from tests.test_data_analysis_phase8_planning import _context, _draft, _proposal
+from tests.test_data_analysis_phase7_runtime_adapter import _dataset_handle
+from tests.test_data_analysis_phase8_planning import (
+    _context,
+    _ContextBuilder,
+    _draft,
+    _PlanningRepository,
+    _proposal,
+    _run,
+    _service_draft,
+)
 from tests.test_data_analysis_phase9_application import (
     _RUN_ID as PATCH_RUN_ID,
     compile_result,
@@ -127,107 +144,21 @@ from tests.test_data_analysis_phase9_placement import (
     _RUN_B as OTHER_RUN_ID,
     reservation,
 )
-from tests.test_data_analysis_preparation import _dataset_and_profile, _raw_table
+from tests.test_data_analysis_preparation import (
+    _assessment,
+    _dataset_and_profile,
+    _raw_table,
+    _requirements,
+)
 from tests.test_data_analysis_runtime_runs import _Collection, _Database
-
-
-_BACKEND = Path(__file__).resolve().parents[1]
-_INTERNAL_SECRET = "test-only"
-
-
-class _ScriptedModels:
-    """Stands in for OpenRouter: fixed replies, from this computer, for free."""
-
-    def __init__(self, reply: Callable[[dict[str, Any]], dict[str, Any]]) -> None:
-        requests: list[dict[str, Any]] = []
-
-        class Handler(BaseHTTPRequestHandler):
-            def do_POST(self) -> None:
-                size = int(self.headers["Content-Length"])
-                request = json.loads(self.rfile.read(size))
-                requests.append(request)
-                question = json.loads(request["messages"][-1]["content"])
-                body = json.dumps(
-                    {
-                        "id": "test",
-                        "object": "chat.completion",
-                        "created": 0,
-                        "model": request["model"],
-                        "choices": [
-                            {
-                                "index": 0,
-                                "finish_reason": "stop",
-                                "message": {
-                                    "role": "assistant",
-                                    "content": json.dumps(reply(question)),
-                                },
-                            }
-                        ],
-                        "usage": {
-                            "prompt_tokens": 10,
-                            "completion_tokens": 5,
-                            "total_tokens": 15,
-                        },
-                    }
-                ).encode()
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
-
-            def log_message(self, *_args: object) -> None:
-                return None
-
-        self.requests = requests
-        self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        self.address = f"http://127.0.0.1:{self._server.server_port}/v1"
-
-    def __enter__(self) -> "_ScriptedModels":
-        Thread(target=self._server.serve_forever, daemon=True).start()
-        return self
-
-    def __exit__(self, *_exc: object) -> None:
-        self._server.shutdown()
-        self._server.server_close()
-
-
-def _run_apart(function: str, *, seconds: int, **settings: str) -> dict[str, Any]:
-    """Run one function of this file in its own process; return what it prints.
-
-    Settings are read once, when the code is imported, so a test with settings of
-    its own needs a new process. It also gets none of the developer's real keys,
-    and if the backend freezes, it is stopped instead of waited for.
-    """
-
-    environment = {
-        name: os.environ[name]
-        for name in ("PATH", "HOME", "TMPDIR", "SYSTEMROOT")
-        if name in os.environ
-    }
-    environment.update(
-        PYTHON_DOTENV_DISABLED="1",
-        PYTHONWARNINGS="ignore",
-        OPENROUTER_API_KEY="test-only",
-        **settings,
-    )
-    module = "tests.test_data_analysis_answer_path"
-    try:
-        finished = subprocess.run(
-            [sys.executable, "-c", f"from {module} import {function} as f; f()"],
-            cwd=_BACKEND,
-            env=environment,
-            capture_output=True,
-            text=True,
-            timeout=seconds,
-        )
-    except subprocess.TimeoutExpired:
-        raise AssertionError(
-            f"{function} was still busy after {seconds} seconds"
-        ) from None
-    if finished.returncode != 0:
-        raise AssertionError(f"{function} failed:\n{finished.stderr[-3_000:]}")
-    return json.loads(finished.stdout.strip().splitlines()[-1])
+from tests.whole_backend import (
+    Question,
+    ScriptedModels,
+    ask_the_backend,
+    notes_of,
+    rows_of,
+    run_apart,
+)
 
 
 # --------------------------------------------------------------------------- P2
@@ -251,9 +182,9 @@ class PlanningRequestTests(unittest.IsolatedAsyncioTestCase):
     def test_the_real_planner_setup_gets_its_answer(self) -> None:
         plan = _proposal().model_dump(mode="json")
 
-        with _ScriptedModels(lambda _question: plan) as models:
-            result = _run_apart(
-                "_plan_one_question",
+        with ScriptedModels(lambda _question: plan) as models:
+            result = run_apart(
+                _plan_one_question,
                 seconds=30,
                 OPENROUTER_BASE_URL=models.address,
             )
@@ -539,27 +470,50 @@ class PublishedResultTests(unittest.IsolatedAsyncioTestCase):
 # --------------------------------------------------------------------------- P5
 
 
-def _as_the_engine_reads_it(**sheet: tuple[str, list[Any]]) -> dict[str, list[Any]]:
-    """Take a sheet through typing and cleaning, up to what the engine reads.
+def _sheet_table(title: str = "sheet", /, **sheet: tuple[str, list[Any]]):
+    """Return the rows, description and profile of a table in the open sheet.
 
     Each column is `name=(declared type, values)`.
     """
 
+    handle = _dataset_handle()
     names = tuple(sheet)
-    raw = _raw_table(
-        "sheet",
+    table = TabularDataset(
+        dataset_id=title,
+        user_id=handle.user_id,
+        workspace_id=handle.workspace_id,
+        source_type=handle.source_type,
+        source_version=handle.source_version,
+        title=title,
         columns=[
-            {"key": name, "label": name.title(), "type": declared}
-            for name, (declared, _values) in sheet.items()
+            DatasetColumn(
+                key=name,
+                label=name.title(),
+                type=declared,
+                source_index=index,
+            )
+            for index, (name, (declared, _values)) in enumerate(sheet.items())
         ],
         rows=[
             dict(zip(names, values, strict=True))
             for values in zip(*(values for _, values in sheet.values()), strict=True)
         ],
+        locator=handle.locator,
     )
-    dataset, profile = _dataset_and_profile(raw)
-    dataset = dataset.model_copy(update={"source_type": "spreadsheet_range"})
-    table = StructuredTable.model_validate(raw)
+    dataset = _pinned_dataset_reference(
+        handle=table.handle(storage=handle.storage),
+        reference=RetrievedTableReference(
+            table_id=title,
+            document_id=table.source_container_id,
+        ),
+    )
+    return table, dataset, DeterministicDatasetProfiler().profile(dataset, table)
+
+
+def _as_the_engine_reads_it(**sheet: tuple[str, list[Any]]) -> dict[str, list[Any]]:
+    """Take a sheet through typing and cleaning, up to what the engine reads."""
+
+    table, dataset, profile = _sheet_table(**sheet)
     recipe = build_cleaning_recipe(dataset=dataset, profile=profile)
     rows = table.rows
     if recipe.materialization is MaterializationType.MATERIALIZED_DATASET:
@@ -735,6 +689,279 @@ class OfferedStepTests(unittest.TestCase):
         )
 
 
+# --------------------------------------------------------------------------- P7
+
+
+class NormalWordingTests(unittest.IsolatedAsyncioTestCase):
+    """P7: word rules stopped a question when no column had exactly that name."""
+
+    @staticmethod
+    def _table(rows: int):
+        _table, dataset, profile = _sheet_table(
+            f"{rows} rows",
+            region=("string", [f"Region {row}" for row in range(rows)]),
+            sales=("number", list(range(rows))),
+        )
+        return dataset, profile
+
+    @staticmethod
+    def _evidence_and_profiles(tables):
+        datasets, profiles = zip(*tables, strict=True)
+        return (
+            EvidencePackage(
+                run_id="run-1",
+                status="complete",
+                datasets=datasets,
+                retrieved_table_count=len(datasets),
+                hydrated_table_count=len(datasets),
+            ),
+            DatasetProfiles(
+                profiler_version=profiles[0].profiler_version,
+                status="complete",
+                profiles=profiles,
+                requested_count=len(profiles),
+                profiled_count=len(profiles),
+                cache_hit_count=0,
+                generated_count=len(profiles),
+            ),
+        )
+
+    def test_only_a_question_about_the_open_sheet_skips_the_word_rules(self) -> None:
+        sheet = self._table(3)
+        pdf = _dataset_and_profile(
+            _raw_table(
+                "pdf",
+                columns=[{"key": "sales", "label": "Sales", "type": "number"}],
+                rows=[{"sales": 1}],
+            )
+        )
+        sheet_id, pdf_id = sheet[0].document_id, pdf[0].document_id
+        for name, tables, selected, expected in (
+            ("one sheet", (sheet,), (sheet_id,), True),
+            ("a sheet and a PDF table", (sheet, pdf), (sheet_id, pdf_id), False),
+            ("a sheet and a PDF without tables", (sheet,), (sheet_id, pdf_id), False),
+            ("one PDF", (pdf,), (pdf_id,), False),
+        ):
+            with self.subTest(name):
+                requirements = _requirements().model_copy(
+                    update={"selected_document_ids": selected}
+                )
+                self.assertIs(
+                    open_sheet_is_the_source(
+                        requirements,
+                        *self._evidence_and_profiles(tables),
+                    ),
+                    expected,
+                )
+
+    def test_a_sheet_with_many_tables_sends_the_largest_ones(self) -> None:
+        tables = [self._table(rows) for rows in range(1, 41)]
+        evidence, profiles = self._evidence_and_profiles(tables)
+        # Only this small table matches the question by name.
+        match, _profile = tables[2]
+
+        selection = select_preparation_evidence(
+            requirements=_requirements().model_copy(
+                update={"selected_document_ids": (match.document_id,)}
+            ),
+            assessment=_assessment(match),
+            evidence=evidence,
+            profiles=profiles,
+        )
+
+        self.assertEqual(
+            [item.dataset.row_count for item in selection.datasets],
+            [3, *range(40, 11, -1)],
+        )
+
+    async def _plan(self, *replies: dict[str, Any]):
+        """Plan with a model that gives these replies; return what it was asked."""
+
+        asked: list[dict[str, Any]] = []
+
+        class Model:
+            async def ainvoke(self, messages: Any, **_settings: object) -> object:
+                asked.append(json.loads(messages[-1].content))
+                return replies[len(asked) - 1]
+
+        context = _context()
+        result = await AnalysisPlanningService(
+            repository=_PlanningRepository(),
+            state_machine=object(),
+            context_builder=_ContextBuilder(context),
+            planner=TypedAnalysisPlanner(Model()),
+        ).create_plan(
+            run=_run(context),
+            dataset_handles=(),
+            requirements=context.requirements,
+            profiles=object(),
+            normalization=object(),
+        )
+        return result, asked
+
+    async def test_the_user_hears_what_is_missing(self) -> None:
+        result, asked = await self._plan(
+            {"cannot_answer": "The sheet has no salaries."},
+            {"cannot_answer": "The sheet has no\n column with salaries."},
+        )
+
+        reason = "The sheet has no column with salaries."
+        self.assertEqual(result.outcome, PlanningOutcome.CLARIFICATION_REQUIRED)
+        self.assertEqual(result.clarification, reason)
+        self.assertEqual(
+            [(item.code, item.message) for item in result.warnings],
+            [("planner_cannot_answer", reason)],
+        )
+        self.assertEqual(len(asked), 2)
+
+    async def test_the_planner_takes_a_second_look_before_it_gives_up(self) -> None:
+        # Real Gemini said this about a sheet with a "Sales" column.
+        result, asked = await self._plan(
+            {"cannot_answer": "The data lacks a revenue column."},
+            _proposal().model_dump(mode="json"),
+        )
+
+        self.assertEqual(result.outcome, PlanningOutcome.PLAN_READY)
+        self.assertEqual(result.warnings, ())
+        (again,) = asked[1]["validation_errors"]
+        self.assertIn("The columns are: Company, Revenue", again["message"])
+
+    async def test_a_calculated_column_may_hold_blanks(self) -> None:
+        # Gemini often says that it won't, and one empty cell is enough to be wrong.
+        # That made the plan for "profit margin per region" fail twice.
+        plan = _proposal(with_write=False).model_dump(mode="json")
+        company, revenue = plan["steps"][0]["expected_schema"]
+        total = {**revenue, "key": "total", "label": "Total", "nullable": False}
+        share = {
+            "key": "share",
+            "label": "Share",
+            "data_type": "number",
+            "nullable": False,
+        }
+        plan["steps"] = [
+            {
+                "kind": "aggregate",
+                "step_id": "totals",
+                "executor": "native",
+                "input_alias": "input_1",
+                "output_alias": "totals",
+                "group_by": [company["key"]],
+                "metrics": [
+                    {
+                        "input_column_key": revenue["key"],
+                        "function": "sum",
+                        "output_column": total,
+                    }
+                ],
+                "expected_schema": [company, total],
+            },
+            {
+                "kind": "derive_column",
+                "step_id": "shares",
+                "executor": "native",
+                "input_alias": "totals",
+                "output_alias": "shares",
+                "output_column": share,
+                "expression": {
+                    "kind": "binary",
+                    "operator": "safe_divide",
+                    "left": {"kind": "column_ref", "column_key": "total"},
+                    "right": {"kind": "column_ref", "column_key": "total"},
+                    "zero_division": "null",
+                },
+                "expected_schema": [company, total, share],
+            },
+        ]
+
+        result, asked = await self._plan(plan)
+
+        self.assertEqual(result.outcome, PlanningOutcome.PLAN_READY)
+        self.assertEqual(len(asked), 1)
+        for column in result.plan.steps[-1].expected_schema:
+            self.assertTrue(column.nullable, column.key)
+
+
+# --------------------------------------------------------------------------- P8
+
+
+class SuggestedWriteTests(unittest.TestCase):
+    """P8: a write that the model added by itself made the whole answer fail."""
+
+    def _checked(self, mode: AnalysisMode, **changes: Any):
+        context = _context(mode=mode)
+        draft = _service_draft(context, _proposal().model_copy(update=changes))
+        report = AnalysisPlanValidator().validate(draft=draft, context=context)
+        self.assertTrue(report.valid, report.errors)
+        return draft
+
+    def test_ask_and_analyse_mode_keep_the_answer_without_the_write(self) -> None:
+        for mode in (AnalysisMode.ASK, AnalysisMode.ANALYSE):
+            with self.subTest(mode.value):
+                draft = self._checked(mode)
+
+                self.assertEqual([step.kind for step in draft.steps], ["filter_rows"])
+                self.assertEqual(draft.write_intents, ())
+                # More than two of these would make the plan wait for approval.
+                self.assertEqual(draft.assumptions, ())
+
+    def test_a_file_is_saved_in_analyse_mode_but_not_in_ask_mode(self) -> None:
+        file = ArtifactWriteIntent(
+            intent_id="save_result",
+            input_alias="filtered_revenue",
+            artifact_kind="dataset",
+            filename_hint="result.csv",
+        )
+
+        kept = self._checked(AnalysisMode.ANALYSE, write_intents=(file,))
+        dropped = self._checked(AnalysisMode.ASK, write_intents=(file,))
+
+        self.assertEqual(kept.write_intents, (file,))
+        self.assertEqual(dropped.write_intents, ())
+
+    def test_edit_mode_keeps_the_write(self) -> None:
+        self.assertEqual(len(self._checked(AnalysisMode.EDIT).write_intents), 1)
+
+
+# --------------------------------------------------------------------------- P9
+
+
+class RepeatedRowTests(unittest.TestCase):
+    """P9: rows of a sheet were left out, so totals were too low."""
+
+    def test_only_rows_without_data_are_left_out(self) -> None:
+        sold = [("Laptop", "North", 100)] * 20 + [("Note 10", "South", 50)] * 2
+        # A range that the user picked can hold these three as well.
+        gap = (None, None, None)
+        header = ("Product", "Region", "Sales")
+        note = ("Note: prices in USD", None, None)
+        rows = [*sold[:10], gap, header, *sold[10:], note]
+
+        loaded = _as_the_engine_reads_it(
+            product=("string", [row[0] for row in rows]),
+            region=("string", [row[1] for row in rows]),
+            sales=("string", [row[2] for row in rows]),
+        )
+
+        self.assertEqual(
+            list(zip(loaded["product"], loaded["region"], loaded["sales"])),
+            sold,
+        )
+
+    def test_a_row_with_a_number_is_never_taken_for_a_header(self) -> None:
+        loaded = _as_the_engine_reads_it(
+            region=("string", ["North", "Region", "South"]),
+            product=("string", ["Phone", "Product", "Tablet"]),
+            sales=("number", [100, 70, 50]),
+        )
+
+        self.assertEqual(loaded["sales"], [100, 70, 50])
+
+    def test_an_empty_cell_in_a_single_column_is_a_missing_value(self) -> None:
+        loaded = _as_the_engine_reads_it(sales=("number", [100, None, 50]))
+
+        self.assertEqual(loaded["sales"], [100, None, 50])
+
+
 # --------------------------------------------------------------- the whole path
 
 
@@ -750,105 +977,13 @@ _SHEET = (
     (45717, "East", "Laptop", 2, 1800),
     (45730, "North", "Tablet", 7, None),
 )
-_QUESTION = "Show sales by region"
-
-
-def _request_from_the_page() -> dict[str, Any]:
-    rows, width = len(_SHEET), len(_SHEET[0])
-    blank = [[None] * width for _ in range(rows)]
-    kinds = [["string"] * width] + [
-        [
-            "blank" if value is None else kind
-            for value, kind in zip(
-                row,
-                ("date", "string", "string", "number", "number"),
-                strict=True,
-            )
-        ]
-        for row in _SHEET[1:]
-    ]
-    formats = [[None] * width] + [
-        ["yyyy-mm-dd", None, None, None, None] for _ in _SHEET[1:]
-    ]
-    snapshot = WorkbookRangeSnapshot(
-        range_a1=f"A1:E{rows}",
-        values=_SHEET,
-        formulas=blank,
-        cell_types=kinds,
-        number_formats=formats,
-        column_headers=_SHEET[0],
-        header_row_index=0,
-        row_count=rows,
-        column_count=width,
-    )
-    return {
-        "request_version": "1",
-        "workspace_id": "workspace-1",
-        "mode": "ask",
-        "privacy_mode": "standard",
-        "prompt": _QUESTION,
-        "active_artifact": {
-            "client_artifact_id": "workbook-1",
-            "artifact_type": "spreadsheet",
-            "name": "Sales 2025",
-        },
-        "spreadsheet_context": {
-            "workbook_id": "workbook-1",
-            "workbook_name": "Sales 2025",
-            "client_revision": 1,
-            "worksheet_id": "sheet-1",
-            "worksheet_name": "Sheet1",
-            "selected_range": None,
-            "used_range": snapshot.range_a1,
-            "snapshot_range": snapshot.range_a1,
-            "snapshot_hash": canonical_snapshot_hash(snapshot),
-            "snapshot": snapshot.model_dump(mode="json"),
-            "snapshot_artifact_version_id": None,
-            "locale": "en-US",
-            "timezone": "UTC",
-            "captured_at": datetime.now(timezone.utc).isoformat(),
-        },
-        "selected_document_ids": [],
-        "client_capabilities": {"sse": True},
-    }
 
 
 def _well_behaved_model(question: dict[str, Any]) -> dict[str, Any]:
     """Reply the way a good model does at each of the agent's AI steps."""
 
     if "planning_context" in question:
-        sheet = question["planning_context"]["input_datasets"][0]
-        by_label = {item["label"]: item for item in sheet["columns"]}
-        region, sales = by_label["Region"], by_label["Sales"]
-        total = {**sales, "key": "total_sales", "label": "Total sales"}
-        return {
-            "intent": "Total sales for each region.",
-            "assumptions": [],
-            "steps": [
-                {
-                    "kind": "aggregate",
-                    "step_id": "total_by_region",
-                    "executor": "native",
-                    "input_alias": sheet["alias"],
-                    "output_alias": "sales_by_region",
-                    "group_by": [region["key"]],
-                    "metrics": [
-                        {
-                            "input_column_key": sales["key"],
-                            "function": "sum",
-                            "output_column": total,
-                        }
-                    ],
-                    "expected_schema": [region, total],
-                    "estimate": {
-                        "rows_scanned": sheet["row_count"],
-                        "duration_seconds": 1,
-                    },
-                }
-            ],
-            "write_intents": [],
-            "expected_artifacts": [],
-        }
+        return _plan_for(question["planning_context"])
     if "pairs" in question:
         return {
             "resolutions": [
@@ -861,6 +996,7 @@ def _well_behaved_model(question: dict[str, Any]) -> dict[str, Any]:
                 for pair in question["pairs"]
             ]
         }
+    metric = "Salary" if "salary" in question["user_request"] else "Sales"
     return {
         "operation": "aggregation",
         "requirements": [
@@ -876,7 +1012,7 @@ def _well_behaved_model(question: dict[str, Any]) -> dict[str, Any]:
                 "filter_values": [],
             }
             for kind, name, data_type in (
-                ("metric", "Sales", "number"),
+                ("metric", metric, "number"),
                 ("dimension", "Region", "string"),
             )
         ],
@@ -890,77 +1026,190 @@ def _well_behaved_model(question: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _answer_one_question() -> None:
-    """Start the real app in this process, ask one question, print the answer."""
+def _plan_for(context: dict[str, Any]) -> dict[str, Any]:
+    if "salary" in context["prompt"]:
+        return {"cannot_answer": "The sheet has no column with salaries."}
+    sheet = context["input_datasets"][0]
+    (guard,) = context["workbook_guards"]
+    by_label = {item["label"]: item for item in sheet["columns"]}
+    region, sales = by_label["Region"], by_label["Sales"]
+    total = {**sales, "key": "total_sales", "label": "Total sales"}
+    return {
+        "intent": "Total sales for each region.",
+        "assumptions": [],
+        "steps": [
+            {
+                "kind": "aggregate",
+                "step_id": "total_by_region",
+                "executor": "native",
+                "input_alias": sheet["alias"],
+                "output_alias": "sales_by_region",
+                "group_by": [region["key"]],
+                "metrics": [
+                    {
+                        "input_column_key": sales["key"],
+                        "function": "sum",
+                        "output_column": total,
+                    }
+                ],
+                "expected_schema": [region, total],
+                "estimate": {
+                    "rows_scanned": sheet["row_count"],
+                    "duration_seconds": 1,
+                },
+            }
+        ],
+        # Real Gemini adds this to about half of its plans, without being asked.
+        "write_intents": [
+            {
+                "kind": "write_workbook",
+                "intent_id": "write_result",
+                "input_alias": "sales_by_region",
+                "target": {
+                    "workbook_id": guard["workbook_id"],
+                    "worksheet_id": guard["worksheet_id"],
+                    "base_workbook_revision": guard["workbook_revision"],
+                    "base_snapshot_hash": guard["snapshot_hash"],
+                    "source_range_a1": sheet["provenance"][0]["range_a1"],
+                    "placement_policy": "adjacent_right",
+                    "collision_policy": "create_new_sheet",
+                },
+            }
+        ],
+        "expected_artifacts": [],
+    }
 
-    from fastapi.testclient import TestClient
 
-    import main
-    from scripts.data_analysis_agent.analysis.repositories import datasets
-    from scripts.data_analysis_agent.runtime import bootstrap
-    from scripts.migrate_phase8_indexes import _migrate
-
-    if asyncio.run(_migrate()) != 0:
-        raise SystemExit("the index update failed")
-    # Uploaded files are the one thing that is kept in memory.
-    files = InMemoryBlobStore()
-    for module in (bootstrap, datasets):
-        module.CloudinaryArtifactBlobStore = lambda _config: files
-
-    headers = {"x-user-id": "user-1", "x-internal-secret": _INTERNAL_SECRET}
-    with TestClient(main.app, headers=headers) as page:
-        created = page.post(
-            "/analysis/runs",
-            json=_request_from_the_page(),
-            headers={"idempotency-key": str(uuid4())},
-        )
-        created.raise_for_status()
-        address = f"/analysis/runs/{created.json()['run']['run_id']}"
-        deadline = time.monotonic() + 40
-        while True:
-            reply = page.get(address).json()
-            run = reply.get("run", reply)
-            if run["status"] not in {"created", "active", "waiting"}:
-                break
-            if time.monotonic() > deadline:
-                break
-            time.sleep(0.1)
-        preview = page.get(f"{address}/execution/preview").json()
-    print(json.dumps({"run": run, "result": preview}))
+_QUESTIONS = {
+    "dates": Question("Show sales by region", _SHEET, date_columns=("Date",)),
+    "wording": Question(
+        "What is the total sales by region please?",
+        _SHEET,
+        date_columns=("Date",),
+    ),
+    "asks for a write": Question(
+        "Put the total sales by region next to the current table",
+        _SHEET,
+        date_columns=("Date",),
+    ),
+    "not in the sheet": Question(
+        "What is the average salary by region?",
+        _SHEET,
+        date_columns=("Date",),
+    ),
+    "repeated rows": Question(
+        "Show sales by region",
+        (("Region", "Sales"), ("North", 100), ("North", 100), ("South", 50)),
+    ),
+    "two tables": Question(
+        "Show sales by region",
+        (
+            ("Region", "Sales", None, "Product", "Units"),
+            ("North", 100, None, "Laptop", 3),
+            ("South", 140, None, "Phone", 5),
+            ("North", 130, None, "Tablet", 2),
+        ),
+    ),
+    "loose cells": Question(
+        "Show sales by region",
+        (
+            ("Region", "Sales", None, None, None, None),
+            ("North", 100, None, None, "Target", 500),
+            ("South", 140, None, None, "Reached", "#DIV/0!"),
+            ("East", 90, None, None, "Last year", 300),
+            ("West", 60, None, None, "Growth", 12),
+            ("North", 130, None, None, None, None),
+        ),
+    ),
+}
 
 
 class WholeAnswerPathTests(unittest.TestCase):
     """The page's request, the real backend and MongoDB, and the finished table."""
 
-    def test_sales_by_region_on_a_sheet_with_a_date_column(self) -> None:
-        address = temporary_mongodb_uri()
-        database = f"docmind_answer_path_test_{uuid4().hex}"
-        self.addCleanup(MongoClient(address).drop_database, database)
-        folder = self.enterContext(tempfile.TemporaryDirectory())
-        with _ScriptedModels(_well_behaved_model) as models:
-            answer = _run_apart(
-                "_answer_one_question",
-                seconds=60,
-                MONGODB_URI=address,
-                MONGODB_DB_NAME=database,
-                OPENROUTER_BASE_URL=models.address,
-                INTERNAL_API_SECRET=_INTERNAL_SECRET,
-                CLOUDINARY_CLOUD_NAME="test-only",
-                CLOUDINARY_API_KEY="test-only",
-                CLOUDINARY_API_SECRET="test-only",
-                QDRANT_PATH=folder,
-            )
+    answers: dict[str, dict[str, Any]]
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.answers = ask_the_backend(_QUESTIONS, _well_behaved_model)
+
+    def _assert_right_totals(self, name: str) -> None:
+        names, *rows = _QUESTIONS[name].sheet
+        region, sales = names.index("Region"), names.index("Sales")
+        expected = Counter()
+        for row in rows:
+            if row[region] is not None:
+                expected[row[region]] += row[sales] or 0
 
         self.assertEqual(
-            (answer["run"]["status"], answer["run"]["errors_summary"]),
-            ("succeeded", []),
+            rows_of(self.answers[name]),
+            [[name, expected[name]] for name in sorted(expected)],
         )
-        expected = Counter()
-        for _date, region, _product, _units, sales in _SHEET[1:]:
-            expected[region] += sales or 0
+
+    def test_a_sheet_with_a_date_column(self) -> None:
+        """P2 to P6, and P8: the plan also suggests a write in Ask mode."""
+
+        self._assert_right_totals("dates")
+        self.assertEqual(notes_of(self.answers["dates"]), {})
+
+    def test_normal_wording(self) -> None:
+        """P7: "total sales" and "region please" aren't columns."""
+
+        self._assert_right_totals("wording")
+
+    def test_loose_cells_next_to_the_table(self) -> None:
+        """P7: the planner gets the whole sheet, but not cells that aren't a table."""
+
+        self._assert_right_totals("loose cells")
         self.assertEqual(
-            [list(row.values()) for row in answer["result"]["preview"]["rows"]],
-            [[region, expected[region]] for region in sorted(expected)],
+            notes_of(self.answers["loose cells"]),
+            {
+                "sheet_table_left_out": "The cells in E1:F6 couldn't be read as a "
+                "table, so they were left out."
+            },
+        )
+
+    def test_a_sheet_with_two_tables(self) -> None:
+        """P7: the planner gets both tables, and that isn't an error."""
+
+        self._assert_right_totals("two tables")
+
+    def test_a_question_that_the_sheet_cant_answer(self) -> None:
+        """P7: the user hears what is missing."""
+
+        answer = self.answers["not in the sheet"]
+
+        self.assertEqual(answer["run"]["outcome"], "clarification_required")
+        self.assertEqual(
+            notes_of(answer),
+            {"planner_cannot_answer": "The sheet has no column with salaries."},
+        )
+
+    def test_a_question_that_asks_for_a_write_in_ask_mode(self) -> None:
+        """P8: the user gets the answer and hears that the sheet didn't change."""
+
+        self._assert_right_totals("asks for a write")
+        self.assertEqual(
+            notes_of(self.answers["asks for a write"]),
+            {
+                "sheet_not_changed": "Ask mode doesn't change your sheet, so the "
+                "result is only shown here."
+            },
+        )
+
+    def test_repeated_rows_all_count(self) -> None:
+        """P9: two sales of 100 are 200, not 100."""
+
+        self.assertEqual(
+            rows_of(self.answers["repeated rows"]),
+            [["North", 200], ["South", 50]],
+        )
+        self.assertEqual(
+            notes_of(self.answers["repeated rows"]),
+            {
+                "identical_rows": "1 row in A1:B4 is an exact copy of another row. "
+                "It is counted unless you ask to leave duplicates out."
+            },
         )
 
 

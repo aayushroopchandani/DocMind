@@ -270,7 +270,8 @@ def build_cleaning_recipe(
             "__row_type",
         )
 
-    if profile.duplicate_row_count:
+    # In a spreadsheet, identical rows are usually real, such as two equal sales.
+    if profile.duplicate_row_count and dataset.source_type == "pdf_table":
         transformations.append(
             _stable_transformation(
                 TransformationOperation.REMOVE_EXACT_DUPLICATES,

@@ -11,6 +11,7 @@ import { AnalystComposer } from "@/components/data-analysis/analyst/analyst-comp
 import { ExecutionProgressCard } from "@/components/data-analysis/analyst/execution-progress-card";
 import { ProposedActionCard } from "@/components/data-analysis/analyst/proposed-action-card";
 import { ResultPreviewTable } from "@/components/data-analysis/analyst/result-preview-table";
+import { RunNotes } from "@/components/data-analysis/analyst/run-notes";
 import { useWorkspace } from "@/components/data-analysis/workspace-provider";
 import { cn } from "@/lib/utils";
 import { useAnalysisRuns } from "@/components/data-analysis/analysis-run-provider";
@@ -205,6 +206,7 @@ export function AiAnalystPanel({ onCollapse }: AiAnalystPanelProps) {
               </p>
             </div>
           ) : null}
+          <RunNotes run={runs.activeRun} />
           <ProposedActionCard
             run={runs.activeRun}
             plan={runs.activePlan}

@@ -7,6 +7,7 @@ import {
   type IDisposable,
   type IRange,
 } from "@univerjs/core";
+import type { FWorksheet } from "@univerjs/sheets/facade";
 import { UniverSheetsCorePreset } from "@univerjs/preset-sheets-core";
 import sheetsCoreEnUS from "@univerjs/preset-sheets-core/locales/en-US";
 import { SNAPSHOT_SAVE_DEBOUNCE_MS } from "@/lib/data-analysis/constants";
@@ -23,7 +24,7 @@ import {
   getRevisionCoordinator,
   setRevisionCommitHandler,
 } from "@/lib/data-analysis/patches/revision-coordinator";
-import { formatRangeA1 } from "@/lib/data-analysis/range-label";
+import { pickedRange } from "@/lib/data-analysis/range-label";
 import { addWorksheet } from "@/lib/data-analysis/sheet/structure-commands";
 import { getUniverBridge } from "@/lib/data-analysis/univer-bridge";
 import { docmindUniverTheme } from "@/lib/data-analysis/univer-theme";
@@ -147,15 +148,18 @@ export default function UniverHost() {
 
       univerAPI.addEvent(univerAPI.Event.SelectionChanged, (event) => {
         const { worksheet, selections } = event as {
-          worksheet?: { getSheetName: () => string };
+          worksheet?: FWorksheet;
           selections?: IRange[];
         };
         const range = selections?.[0];
+        const mergedCell = range
+          ? worksheet?.getCellMergeData(range.startRow, range.startColumn)
+          : undefined;
         dispatch({
           type: "SET_ANALYST_CONTEXT",
           context: {
             worksheetName: worksheet?.getSheetName() ?? null,
-            selectedRange: range ? formatRangeA1(range) : null,
+            selectedRange: pickedRange(range, mergedCell?.getRange()),
           },
         });
       }),

@@ -136,6 +136,71 @@ def _failure(
     )
 
 
+def _sheet_notice(
+    selected: SelectedDataset,
+    *,
+    code: IssueCode,
+    message: str,
+) -> AnalysisIssue:
+    dataset = selected.dataset
+    return AnalysisIssue(
+        code=code,
+        severity=IssueSeverity.WARNING,
+        stage=IssueStage.PREPARATION,
+        message=message,
+        dataset_id=dataset.dataset_id,
+        table_id=dataset.table_id,
+        document_id=dataset.document_id,
+    )
+
+
+def _identical_rows_notice(selected: SelectedDataset) -> AnalysisIssue | None:
+    """Tell the user that their sheet repeats rows, because all of them count."""
+
+    dataset = selected.dataset
+    count = selected.profile.duplicate_row_count if selected.profile else 0
+    # Values in a single column always repeat, so that says nothing.
+    if dataset.source_type == "pdf_table" or not count or len(dataset.columns) < 2:
+        return None
+    where = dataset.range_a1 or dataset.title
+    return _sheet_notice(
+        selected,
+        code=IssueCode.IDENTICAL_ROWS,
+        message=(
+            f"1 row in {where} is an exact copy of another row. It is counted "
+            "unless you ask to leave duplicates out."
+            if count == 1
+            else f"{count:,} rows in {where} are exact copies of other rows. They "
+            "are counted unless you ask to leave duplicates out."
+        ),
+    )
+
+
+def _tables_to_leave_out(
+    selected: tuple[SelectedDataset, ...],
+    work: Sequence[_PreparedWork],
+) -> frozenset[str]:
+    """Find unreadable tables that the question doesn't seem to need.
+
+    All tables of the open sheet go to the planner. A few loose cells next to the
+    data mustn't stop a question about the data. When a table that matches the
+    question can't be read, or when none matches, the run still stops.
+    """
+
+    ready = {item.dataset_id for item in work if item.reference is not None}
+    needed = {
+        item.dataset.dataset_id for item in selected if item.requirement_ids
+    }
+    if not needed or not needed <= ready:
+        return frozenset()
+    return frozenset(
+        item.dataset.dataset_id
+        for item in selected
+        if item.dataset.dataset_id not in ready
+        and item.dataset.source_type == "spreadsheet_range"
+    )
+
+
 def _cached_reference(
     *,
     cached: NormalizedDatasetReference | None,
@@ -566,6 +631,23 @@ class DatasetPreparationRunner:
         work = await asyncio.gather(
             *(prepare_one(item) for item in selection.datasets)
         )
+        left_out = _tables_to_leave_out(selection.datasets, work)
+        for selected in selection.datasets:
+            if selected.dataset.dataset_id in left_out:
+                where = selected.dataset.range_a1 or selected.dataset.title
+                warnings.append(
+                    _sheet_notice(
+                        selected,
+                        code=IssueCode.SHEET_TABLE_LEFT_OUT,
+                        message=(
+                            f"The cells in {where} couldn't be read as a table, "
+                            "so they were left out."
+                        ),
+                    )
+                )
+            elif notice := _identical_rows_notice(selected):
+                warnings.append(notice)
+        work = [item for item in work if item.dataset_id not in left_out]
         references = tuple(
             item.reference for item in work if item.reference is not None
         )
@@ -591,9 +673,12 @@ class DatasetPreparationRunner:
             selected_fact_ids=fact_ids,
             selected_derived_dataset_ids=derived_dataset_ids,
             non_tabular_requirement_ids=selection.non_tabular_requirement_ids,
-            rejected_dataset_ids=selection.rejected_dataset_ids,
+            rejected_dataset_ids=(
+                *selection.rejected_dataset_ids,
+                *sorted(left_out),
+            ),
             failures=failures,
-            selected_dataset_count=len(selection.datasets),
+            selected_dataset_count=len(work),
             prepared_dataset_count=len(references),
             cache_hit_count=sum(item.cache_hit for item in references),
             passthrough_count=sum(

@@ -75,7 +75,22 @@ source A1 range exactly from the supplied workbook guard and dataset provenance.
 Never invent workbook identity fields. Use adjacent_right for requests that say next
 to the current table, unless the user explicitly gives an exact output range.
 
-Return one JSON
+The user's question is planning_context.prompt. The requirements are only an automatic
+guess at what it means, and they can name columns that do not exist. Decide from the
+question and the real columns. The question may use another word for a column, such as
+revenue for "Sales". When it asks for a chart, a summary or a formula, return the table
+with the numbers behind it.
+
+A ratio per group, such as a profit margin per region, is one total divided by another.
+Aggregate both columns first and divide after that. The average of the rows' own ratios
+is a different number.
+
+When the question needs data that no supplied column holds, and that cannot be
+calculated from them either, never calculate something else in its place. Return only
+{"cannot_answer": "..."}, with one short sentence that tells the user what is missing
+from their data. Use no column keys or aliases in it.
+
+Otherwise return one JSON
 object with exactly: intent, assumptions, steps, write_intents, expected_artifacts.
 Do not include plan IDs, user IDs, versions, approval decisions, diagnostics, hashes,
 or timestamps; the trusted backend supplies those fields."""
@@ -139,6 +154,10 @@ class PlannerInvocation(BaseModel):
     stage_usage: StageTokenUsage | None = None
 
     model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+# The planner's own reply that the data doesn't hold what the question asks for.
+CANNOT_ANSWER = "planner_cannot_answer"
 
 
 class PlannerOutputError(RuntimeError):
@@ -337,6 +356,13 @@ class TypedAnalysisPlanner:
         try:
             if parsed is None:
                 parsed = _raw_json(raw)
+            if reason := _cannot_answer(parsed):
+                raise PlannerOutputError(
+                    reason,
+                    code=CANNOT_ANSWER,
+                    token_usage=token_usage,
+                    stage_usage=stage_usage,
+                )
             proposal = (
                 parsed
                 if isinstance(parsed, PlanProposal)
@@ -492,12 +518,20 @@ def _raw_json(raw: object) -> object:
     return json.loads(content)
 
 
+def _cannot_answer(reply: object) -> str:
+    """Return why the data can't answer the question, if the planner says so."""
+
+    reason = reply.get("cannot_answer") if isinstance(reply, dict) else None
+    return " ".join(reason.split())[:500] if isinstance(reason, str) else ""
+
+
 def _normalize_proposal_payload(value: object) -> object:
     """Normalize harmless provider formatting before strict Pydantic parsing."""
 
     if not isinstance(value, dict):
         return value
     output = dict(value)
+    output.pop("cannot_answer", None)
     steps = output.get("steps")
     if isinstance(steps, list):
         output["steps"] = [
@@ -727,6 +761,7 @@ def _safe_schema_issues(
 
 
 __all__ = [
+    "CANNOT_ANSWER",
     "AnalysisPlanner",
     "AsyncPlanGenerator",
     "PlannerInvocation",

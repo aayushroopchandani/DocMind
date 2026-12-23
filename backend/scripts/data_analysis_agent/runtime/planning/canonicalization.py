@@ -27,6 +27,7 @@ from ..models.plans import (
     step_input_aliases,
 )
 from ..models.expressions import map_expression_columns
+from ..models.runs import AnalysisMode
 from .context import PlanningContext
 
 
@@ -137,7 +138,7 @@ def canonicalize_proposal(
             "steps": tuple(steps),
             "write_intents": _canonical_write_intents(
                 context,
-                proposal.write_intents,
+                _allowed_write_intents(context.mode, proposal.write_intents),
             ),
         }
     )
@@ -258,7 +259,8 @@ def _canonical_column_references(
                 "expression": map_expression_columns(
                     step.expression,
                     lambda key: _resolve_column_key(key, schema),
-                )
+                ),
+                "output_column": _may_be_blank(step.output_column),
             }
         )
     if isinstance(step, AggregateStep):
@@ -274,7 +276,8 @@ def _canonical_column_references(
                             "input_column_key": _resolve_column_key(
                                 metric.input_column_key,
                                 schema,
-                            )
+                            ),
+                            "output_column": _may_be_blank(metric.output_column),
                         }
                     )
                     for metric in step.metrics
@@ -472,6 +475,39 @@ def _maximum_output_rows(
     if isinstance(step, ComposeResponseStep):
         return max(known, default=0)
     return known[0]
+
+
+def _may_be_blank(column: PlanColumn) -> PlanColumn:
+    """Allow blanks in a calculated column, whatever the model says.
+
+    Models often promise that a column has none, but one empty cell in the data is
+    enough to break that. The promise only made right plans and results fail.
+    """
+
+    return column.model_copy(update={"nullable": True})
+
+
+def _allowed_write_intents(
+    mode: AnalysisMode,
+    intents: tuple[PlanWriteIntent, ...],
+) -> tuple[PlanWriteIntent, ...]:
+    """Leave out the writes that the chosen mode never makes.
+
+    Models often add "write this to the sheet" to a plan that is otherwise right.
+    Refusing that plan would throw the answer away, and nothing gets written either
+    way. Don't mention it in the plan's `assumptions`: with more than two of those,
+    a plan has to wait for approval.
+    """
+
+    if mode is AnalysisMode.ASK:
+        return ()
+    if mode is AnalysisMode.ANALYSE:
+        return tuple(
+            intent
+            for intent in intents
+            if not isinstance(intent, WorkbookWriteIntent)
+        )
+    return intents
 
 
 def _canonical_write_intents(

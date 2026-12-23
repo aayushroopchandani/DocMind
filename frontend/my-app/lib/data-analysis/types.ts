@@ -78,6 +78,7 @@ export type AnalysisPrivacyMode = "standard" | "schema_only" | "local_only";
 /** Live spreadsheet context mirrored into the AI analyst panel. */
 export interface AnalystContext {
   worksheetName: string | null;
+  /** The cells the user picked out, or null when the whole sheet is used. */
   selectedRange: string | null;
 }
 

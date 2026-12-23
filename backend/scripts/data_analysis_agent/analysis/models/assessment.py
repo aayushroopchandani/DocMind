@@ -14,7 +14,7 @@ from .requirements import AnalysisRequirements
 from .retrieval import RetrievalResult
 
 
-EVIDENCE_ASSESSOR_VERSION = "1.13.0"
+EVIDENCE_ASSESSOR_VERSION = "1.14.0"
 AMBIGUITY_PROMPT_VERSION = "1.0.0"
 
 

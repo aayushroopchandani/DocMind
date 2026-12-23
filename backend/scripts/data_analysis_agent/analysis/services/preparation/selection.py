@@ -17,8 +17,11 @@ from ...models import (
     RequirementKind,
     RequirementItem,
 )
+from ..sources import open_sheet_is_the_source
 
 
+# `NormalizationResult` and the planner take at most this many tables.
+_MAX_SELECTED_DATASETS = 30
 _PREPARABLE_REQUIREMENT_KINDS = frozenset(
     {
         RequirementKind.METRIC,
@@ -89,19 +92,24 @@ def _with_spreadsheet_context(
     base_dataset_ids: set[str],
 ) -> tuple[SelectedDataset, ...]:
     selected_ids = {item.dataset.dataset_id for item in selected}
-    context = tuple(
-        SelectedDataset(
-            dataset=dataset,
-            profile=profiles_by_id.get(dataset.dataset_id),
-            requirement_ids=(),
-            is_base_evidence=dataset.dataset_id in base_dataset_ids,
-        )
-        for dataset in datasets.values()
-        if dataset.source_type == "spreadsheet_range"
-        and dataset.dataset_id in profiles_by_id
-        and dataset.dataset_id not in selected_ids
+    context = sorted(
+        (
+            SelectedDataset(
+                dataset=dataset,
+                profile=profiles_by_id.get(dataset.dataset_id),
+                requirement_ids=(),
+                is_base_evidence=dataset.dataset_id in base_dataset_ids,
+            )
+            for dataset in datasets.values()
+            if dataset.source_type == "spreadsheet_range"
+            and dataset.dataset_id in profiles_by_id
+            and dataset.dataset_id not in selected_ids
+        ),
+        # A sheet can hold more small tables than fit, so the largest go first.
+        key=lambda item: -item.dataset.row_count,
     )
-    return (*selected, *context)
+    room = max(0, _MAX_SELECTED_DATASETS - len(selected))
+    return (*selected, *context[:room])
 
 
 def _requirement_obligations(
@@ -185,6 +193,10 @@ def select_preparation_evidence(
         if required_requirement_ids
         else supported_requirement_ids
     )
+    include_open_sheet = (
+        requirements.workbook_context_required
+        or open_sheet_is_the_source(requirements, evidence, profiles)
+    )
     if not eligible_requirement_ids:
         required_documents = {
             item.document_id
@@ -230,7 +242,7 @@ def select_preparation_evidence(
             )
             for _, dataset in sorted(best_by_document.items())
         )
-        if requirements.workbook_context_required:
+        if include_open_sheet:
             selected = _with_spreadsheet_context(
                 selected,
                 datasets=datasets,
@@ -422,7 +434,7 @@ def select_preparation_evidence(
         for dataset_id in selected_ids
         if dataset_id in selected_dataset_ids
     )
-    if requirements.workbook_context_required:
+    if include_open_sheet:
         selected_datasets = _with_spreadsheet_context(
             selected_datasets,
             datasets=datasets,

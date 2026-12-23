@@ -338,9 +338,12 @@ def _column_matches(
             continue
         if not _column_role_compatible(requirement, column):
             continue
-        score, method = _best_label_score(
-            requirement,
-            f"{column.label} {column.key}",
+        # A key such as "c_0002" says nothing, and it used to make "Sales" a poor
+        # match for "Sales". A PDF key can still add a word, so try both.
+        score, method = max(
+            _best_label_score(requirement, column.label),
+            _best_label_score(requirement, f"{column.label} {column.key}"),
+            key=lambda match: match[0],
         )
         if requirement.unit:
             if column.detected_unit:

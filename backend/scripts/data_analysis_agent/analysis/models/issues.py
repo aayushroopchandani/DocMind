@@ -55,6 +55,9 @@ class IssueCode(str, Enum):
     DATASET_PREPARATION_FAILED = "dataset_preparation_failed"
     PREPARATION_VERSION_MISMATCH = "preparation_version_mismatch"
     PREPARATION_VALIDATION_FAILED = "preparation_validation_failed"
+    # The page shows these two to the user, so keep their messages plain.
+    IDENTICAL_ROWS = "identical_rows"
+    SHEET_TABLE_LEFT_OUT = "sheet_table_left_out"
 
 
 class AnalysisIssue(BaseModel):

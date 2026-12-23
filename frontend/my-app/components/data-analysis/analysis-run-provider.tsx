@@ -256,6 +256,14 @@ export function AnalysisRunProvider({ children }: { children: ReactNode }) {
               if (EXECUTION_REFRESH_EVENTS.has(event.event_type)) {
                 void loadExecution(event.run_id);
               }
+              if (event.event_type === "clarification_required") {
+                // The reason why the agent stopped is on the run itself.
+                void getAnalysisRun(event.run_id).then((run) =>
+                  setActiveRun((current) =>
+                    current?.run_id === run.run_id ? run : current,
+                  ),
+                );
+              }
               if (event.event_type === "run_paused" || event.status && TERMINAL_RUN_STATUSES.has(event.status)) {
                 controller.abort();
                 void getAnalysisRun(event.run_id).then(setActiveRun);
