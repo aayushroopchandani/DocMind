@@ -17,6 +17,7 @@ from scripts.data_analysis_agent.analysis.services.profiling.inference import (
 
 from ..models import WorkbookCellType, WorkbookRangeSnapshot
 from ..models.workbook import a1_bounds, column_label
+from .sheet_dates import cell_kind, is_date_text
 
 
 # Nobody calls a region or a product just "Total".
@@ -64,9 +65,10 @@ def total_rows(
         if any(map(_TOTAL_WORD.search, names)):
             is_total = _largest_is_a_sum(numbers, *sums)
         else:
-            # A last row without a name, where every number is a sum.
+            # A last row without a name or a date, where every number is a sum.
             is_total = (
                 not names
+                and not _has_date(snapshot, row)
                 and row == filled[-1]
                 and len(filled) - len(totals) > 2
                 and all(
@@ -139,7 +141,7 @@ def goes_on_below(
         # The table has only its names so far, so these are its first rows.
         return True
     pairs = list(zip(above, below))
-    if any(kinds and not other <= kinds for kinds, other in pairs):
+    if any(kinds and not _same_kinds(kinds, other) for kinds, other in pairs):
         return False
     same_width = part.column_count == table.column_count
     if any("number" in kinds for kinds in above):
@@ -155,8 +157,8 @@ def goes_on_below(
         or any(
             texts & _column_texts(table, column) for column, texts in enumerate(names)
         )
-        # No names at all, or only months and years.
-        or all(map(parse_period, set().union(*names)))
+        # No names at all, or only dates, months and years.
+        or all(is_date_text(text) or parse_period(text) for text in set().union(*names))
     ):
         return True
     return None
@@ -242,9 +244,16 @@ def _numbers(snapshot: WorkbookRangeSnapshot, row: int) -> dict[int, float]:
     return {
         column: number[0]
         for column, value in enumerate(snapshot.values[row])
-        if snapshot.cell_types[row][column] != WorkbookCellType.DATE
+        if cell_kind(snapshot, row, column) is not WorkbookCellType.DATE
         and (number := parse_number(value)) is not None
     }
+
+
+def _has_date(snapshot: WorkbookRangeSnapshot, row: int) -> bool:
+    return any(
+        cell_kind(snapshot, row, column) is WorkbookCellType.DATE
+        for column in range(snapshot.column_count)
+    )
 
 
 def _data_rows(snapshot: WorkbookRangeSnapshot) -> list[int]:
@@ -263,17 +272,33 @@ def _column_texts(snapshot: WorkbookRangeSnapshot, column: int) -> set[str]:
 
 def _kinds(snapshot: WorkbookRangeSnapshot, column: int) -> set[str]:
     kinds = {
-        _kind(snapshot.values[row][column], snapshot.cell_types[row][column])
+        _kind(snapshot.values[row][column], cell_kind(snapshot, row, column))
         for row in _data_rows(snapshot)
     }
     return {kind for kind in kinds if kind is not None}
 
 
+def _same_kinds(above: set[str], below: set[str]) -> bool:
+    """Tell if a column goes on with values like the ones above.
+
+    A date can be typed as text, and then it fits with other dates and with other text.
+    """
+
+    fitting = set(above)
+    if above & {"date", "text"}:
+        fitting.add("written date")
+    if "written date" in above:
+        fitting |= {"date", "text"}
+    return below <= fitting
+
+
 def _kind(value: object, cell_type: WorkbookCellType | None) -> str | None:
     if value is None or (isinstance(value, str) and not value.strip()):
         return None
-    if cell_type == WorkbookCellType.DATE:
+    if cell_type is WorkbookCellType.DATE:
         return "date"
     if isinstance(value, bool):
         return "boolean"
-    return "number" if isinstance(value, (int, float)) else "text"
+    if isinstance(value, (int, float)):
+        return "number"
+    return "written date" if is_date_text(value) else "text"

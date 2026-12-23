@@ -19,6 +19,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
+// A day is the same everywhere, but in America's time zones it used to be shown as the
+// day before (P31 in docs/known-problems.md).
+process.env.TZ = "America/New_York";
+
 const SCHEMA = [
   { key: "region", label: "Region", data_type: "string", unit: null, nullable: false },
   { key: "orders", label: "Orders", data_type: "integer", unit: null, nullable: false },
@@ -56,7 +60,7 @@ writeFileSync(
   join(workspace, "execution-types.ts"),
   `export type PlanDataType =
   | "string" | "integer" | "decimal" | "currency" | "percentage"
-  | "date" | "datetime" | "boolean" | "category";
+  | "date" | "datetime" | "period" | "boolean" | "category";
 export interface PlanColumn {
   key: string; label: string; data_type: PlanDataType;
   unit: string | null; nullable: boolean;
@@ -163,11 +167,21 @@ if (JSON.stringify(table.rows).includes("ana@example.com")) {
 }
 check("redacted count", table.redactedColumnCount, 1);
 
-/* Dates are reformatted, not echoed as ISO. */
-checks += 1;
-if (cellAt(0, "opened_on").text.includes("T00:00:00")) {
-  failures.push("a date cell was echoed as a raw ISO timestamp");
-}
+/* Dates are reformatted, not echoed as ISO, and stay on the same day. */
+check("a date reads as a date", cellAt(0, "opened_on").text, "Jan 15, 2026");
+const shownAs = (dataType, value) =>
+  buildPreviewTable(
+    { ...PREVIEW, columns: ["when"], rows: [{ when: value }], redacted_column_keys: [] },
+    [{ key: "when", label: "When", data_type: dataType, unit: null, nullable: false }],
+  ).rows[0][0].text;
+check("the first of a month", shownAs("date", "2025-01-01"), "Jan 1, 2025");
+check(
+  "labels of months, quarters and years",
+  ["2025-01", "month-02", "2025 Q1", "2025", "FY2025", "2025-13"].map((label) =>
+    shownAs("period", label),
+  ),
+  ["Jan 2025", "February", "2025 Q1", "2025", "FY2025", "2025-13"],
+);
 
 /* The summary must not imply the whole result is on screen. */
 check("truncated summary", table.summary, "Showing 3 of 3,420 rows");

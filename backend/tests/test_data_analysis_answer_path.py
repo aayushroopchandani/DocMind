@@ -1197,11 +1197,14 @@ def _plan_for(context: dict[str, Any]) -> dict[str, Any]:
         return {"cannot_answer": "The sheet has no column with salaries."}
     unsure = "estimate" in context["prompt"]
     sheet = context["input_datasets"][0]
+    for word, part in _PARTS_OF_A_DATE.items():
+        if word in context["prompt"]:
+            return _plan_by_time(sheet, part)
     (guard,) = context["workbook_guards"]
     by_label = {item["label"]: item for item in sheet["columns"]}
     region, sales = by_label["Region"], by_label["Sales"]
     total = {**sales, "key": "total_sales", "label": "Total sales"}
-    condition = _condition_for(context["prompt"], region, sales)
+    condition = _condition_for(context, region, sales)
     if condition:
         return {
             "intent": "The rows that the question is about.",
@@ -1271,11 +1274,94 @@ def _plan_for(context: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+# The word in the question, the step that makes the column, and the type of the column.
+_PARTS_OF_A_DATE = {
+    "monthly": ({"kind": "date_trunc", "granularity": "month"}, "date"),
+    "quarter": ({"kind": "date_trunc", "granularity": "quarter"}, "period"),
+    "weekday": ({"kind": "date_part", "part": "weekday"}, "integer"),
+}
+
+
+def _plan_by_time(
+    sheet: dict[str, Any],
+    part: tuple[dict[str, str], str],
+) -> dict[str, Any]:
+    """Add up the sales per part of the date, as real Gemini does."""
+
+    by_label = {item["label"]: item for item in sheet["columns"]}
+    sales = by_label["Sales"]
+    step, data_type = part
+    day = {
+        "kind": "cast",
+        "expression": {"kind": "column_ref", "column_key": by_label["Date"]["key"]},
+        "target_type": "date",
+    }
+    when = {"key": "when", "label": "When", "data_type": data_type}
+    total = {**sales, "key": "total_sales", "label": "Total sales"}
+    estimate = {"rows_scanned": sheet["row_count"], "duration_seconds": 1}
+    return {
+        "intent": "Total sales over time.",
+        "assumptions": [],
+        "steps": [
+            {
+                "kind": "derive_column",
+                "step_id": "add_when",
+                "executor": "native",
+                "input_alias": sheet["alias"],
+                "output_alias": "with_when",
+                "expression": {**step, "expression": day},
+                "output_column": when,
+                "expected_schema": [*sheet["columns"], when],
+                "estimate": estimate,
+            },
+            {
+                "kind": "aggregate",
+                "step_id": "total_by_when",
+                "executor": "native",
+                "input_alias": "with_when",
+                "output_alias": "sales_over_time",
+                "group_by": ["when"],
+                "metrics": [
+                    {
+                        "input_column_key": sales["key"],
+                        "function": "sum",
+                        "output_column": total,
+                    }
+                ],
+                "expected_schema": [when, total],
+                "estimate": estimate,
+            },
+        ],
+        "write_intents": [],
+        "expected_artifacts": [],
+    }
+
+
 def _condition_for(
-    prompt: str,
+    context: dict[str, Any],
     region: dict[str, Any],
     sales: dict[str, Any],
 ) -> dict[str, Any] | None:
+    prompt = context["prompt"]
+    if "in February" in prompt or "in the last month" in prompt:
+        (summary,) = context["dataset_summaries"]
+        months = {item["label"]: item for item in summary["columns"]}["Month"]
+        # A model can only look for a month the way it has seen it.
+        month = next(
+            (
+                example
+                for example in months["example_values"]
+                if "February" in prompt
+                and ("Feb" in example or example.endswith("-02"))
+            ),
+            months.get("latest"),
+        )
+        return {
+            "kind": "compare",
+            "operator": "equal",
+            "left": {"kind": "column_ref", "column_key": months["key"]},
+            "right": {"kind": "literal", "value": month, "data_type": "period"},
+        }
     if "missing values" in prompt:
         return {
             "kind": "null_check",
@@ -1324,6 +1410,51 @@ _QUESTIONS = {
     "no such region": Question(
         "Show sales in the Centre region",
         (("Region", "Sales"), ("North", 100), ("South", 50)),
+    ),
+    "monthly": Question(
+        "Show the monthly sales trend",
+        _SHEET,
+        date_columns=("Date",),
+    ),
+    "per quarter": Question(
+        "Show the sales per quarter",
+        _SHEET,
+        date_columns=("Date",),
+    ),
+    "per weekday": Question(
+        "Show the sales per weekday",
+        _SHEET,
+        date_columns=("Date",),
+    ),
+    "dates as text": Question(
+        "Show the monthly sales trend",
+        (
+            ("Date", "Region", "Sales"),
+            ("01/05/2025", "North", 100),
+            ("02/05/2025", "South", 50),
+            ("01/06/2025", "North", 30),
+        ),
+    ),
+    "one month": Question(
+        "Show the sales in February 2025",
+        (
+            ("Month", "Region", "Sales"),
+            ("Jan 2025", "North", 100),
+            ("Feb 2025", "South", 50),
+            ("Feb 2025", "North", 30),
+        ),
+    ),
+    "last month": Question(
+        "Show the sales in the last month",
+        (
+            ("Month", "Region", "Sales"),
+            ("May 2025", "North", 90),
+            ("Jan 2025", "North", 100),
+            ("Feb 2025", "South", 50),
+            ("Mar 2025", "North", 30),
+            ("Apr 2025", "South", 70),
+            ("Jun 2025", "South", 60),
+        ),
     ),
     "total row": Question(
         "Show sales by region",
@@ -1510,6 +1641,74 @@ class WholeAnswerPathTests(unittest.TestCase):
                 "rows_below_empty_row": "The rows in A5:B5 come after an empty row and "
                 "have no column names, so they may be missing from this answer."
             },
+        )
+
+    def test_date_cells_land_in_the_right_month(self) -> None:
+        """P31: the months were in 2095, and some sales in the wrong one."""
+
+        self.assertEqual(
+            rows_of(self.answers["monthly"]),
+            [
+                ["2025-01-01", 5200.5],
+                ["2025-02-01", 4700.25],
+                ["2025-03-01", 1800],
+            ],
+        )
+        self.assertEqual(notes_of(self.answers["monthly"]), {})
+
+    def test_a_quarter_is_a_label(self) -> None:
+        """P31: the first day of the quarter didn't fit, so the plan was refused."""
+
+        self.assertEqual(
+            rows_of(self.answers["per quarter"]),
+            [["2025 Q1", 11700.75]],
+        )
+
+    def test_the_user_can_tell_which_weekday_it_is(self) -> None:
+        """P31: Excel counts from Sunday, so a 5 alone would be a Thursday."""
+
+        answer = self.answers["per weekday"]
+
+        self.assertEqual(
+            rows_of(answer),
+            [[3, 2700.5], [4, 2500], [5, None], [6, 5600], [7, 900.25]],
+        )
+        self.assertEqual(
+            [column["label"] for column in answer["execution"]["result_columns"]],
+            ["When (1 = Monday)", "Total sales"],
+        )
+
+    def test_the_user_hears_how_an_unclear_date_was_read(self) -> None:
+        """P31: 01/05/2025 stayed text, so these sales had no month at all."""
+
+        answer = self.answers["dates as text"]
+
+        self.assertEqual(
+            rows_of(answer),
+            [["2025-01-01", 130], ["2025-02-01", 50]],
+        )
+        self.assertEqual(
+            notes_of(answer),
+            {
+                "unclear_dates": "01/05/2025 can mean two days. It was read as "
+                "5 January 2025. If that's wrong, write your dates like 2025-05-01."
+            },
+        )
+
+    def test_a_month_written_in_words(self) -> None:
+        """P31: the AI saw "Feb 2025", but the calculation gets 2025-02."""
+
+        self.assertEqual(
+            rows_of(self.answers["one month"]),
+            [["2025-02", "South", 50], ["2025-02", "North", 30]],
+        )
+
+    def test_the_ai_knows_the_last_month(self) -> None:
+        """P31: it only sees a few examples, and June isn't one of them."""
+
+        self.assertEqual(
+            rows_of(self.answers["last month"]),
+            [["2025-06", "South", 60]],
         )
 
     def test_an_empty_table_is_explained(self) -> None:

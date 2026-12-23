@@ -37,10 +37,13 @@ from .artifacts import (
     ArtifactVersionService,
     CreateArtifactVersion,
 )
+from .sheet_dates import SheetDates, cell_kind, date_names, read_dates
 from .sheet_tables import goes_on_below, total_rows
 
 
 _SAFE_IDENTIFIER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$")
+# How many rows to look at when a table might start with its column names.
+_HEADER_SAMPLE_ROWS = 26
 
 
 class WorkbookContextError(RuntimeError):
@@ -452,7 +455,7 @@ def _snapshot_to_tabular(
         raise WorkbookContextTooLargeError(
             "spreadsheet dataset exceeds the column limit"
         )
-    headers = _headers(snapshot)
+    headers = _headers(snapshot, locale=context.locale)
     # A selected range is explicit user scope. For an automatic used-range
     # snapshot, hidden cells remain in the immutable workbook artifact but are
     # not materialized into the analytical dataset or later sampled for LLMs.
@@ -479,6 +482,12 @@ def _snapshot_to_tabular(
         question=question,
     )
     included_rows = tuple(row for row in included_rows if row not in totals)
+    dates = read_dates(
+        snapshot,
+        included_rows,
+        included_columns,
+        locale=context.locale,
+    )
     columns = tuple(
         DatasetColumn(
             key=f"c_{source_index + 1:04d}",
@@ -487,6 +496,7 @@ def _snapshot_to_tabular(
                 snapshot,
                 source_index,
                 included_rows=included_rows,
+                dates=dates,
             ),
             source_index=source_index,
         )
@@ -495,7 +505,10 @@ def _snapshot_to_tabular(
     rows: tuple[dict[str, JsonValue], ...] = tuple(
         {
             column.key: _json_cell(
-                snapshot.values[row_index][column.source_index]
+                dates.cells.get(
+                    (row_index, column.source_index),
+                    snapshot.values[row_index][column.source_index],
+                )
             )
             for column in columns
         }
@@ -518,6 +531,7 @@ def _snapshot_to_tabular(
         ),
         total_rows_excluded=len(totals),
         may_belong_above=may_belong_above,
+        unclear_date=dates.unclear,
     )
     title = (
         f"{context.workbook_name} — {context.worksheet_name} "
@@ -710,7 +724,16 @@ def _slice_snapshot(
         header_row_index = _infer_local_header_row_index(
             values=values,
             formulas=formulas,
-            cell_types=cell_types,
+            cell_types=tuple(
+                tuple(
+                    cell_kind(snapshot, row, column)
+                    for column in range(column_start, column_end + 1)
+                )
+                for row in range(
+                    row_start,
+                    min(row_end + 1, row_start + _HEADER_SAMPLE_ROWS),
+                )
+            ),
         )
         if header_row_index is not None:
             column_headers = _header_labels(values[header_row_index])
@@ -765,16 +788,31 @@ def _infer_local_header_row_index(
     data. At least one labelled column must transition to a typed/formula data
     value in the following bounded sample. This avoids silently dropping the
     first record from all-text or headerless datasets.
+
+    A date can be a name too, such as the months across the top of a sheet. The
+    cells below it are no dates then.
     """
 
     if len(values) < 2 or not values[0]:
         return None
 
     candidate = values[0]
+    sample_end = min(len(values), _HEADER_SAMPLE_ROWS)
+    dated_columns = tuple(
+        index
+        for index, cell_type in enumerate(cell_types[0])
+        if cell_type is WorkbookCellType.DATE
+    )
+    if any(
+        cell_types[row_index][column_index] is WorkbookCellType.DATE
+        for row_index in range(1, sample_end)
+        for column_index in dated_columns
+    ):
+        return None
     labelled_columns = tuple(
         index
         for index, value in enumerate(candidate)
-        if isinstance(value, str) and value.strip()
+        if index in dated_columns or (isinstance(value, str) and value.strip())
     )
     minimum_labels = max(1, (len(candidate) + 1) // 2)
     if len(labelled_columns) < minimum_labels:
@@ -793,7 +831,6 @@ def _infer_local_header_row_index(
     if len(normalized_labels) != len(set(normalized_labels)):
         return None
 
-    sample_end = min(len(values), 26)
     for row_index in range(1, sample_end):
         for column_index in labelled_columns:
             value = values[row_index][column_index]
@@ -822,7 +859,7 @@ def _header_labels(row: tuple[object, ...]) -> tuple[str, ...]:
     )
 
 
-def _headers(snapshot: WorkbookRangeSnapshot) -> tuple[str, ...]:
+def _headers(snapshot: WorkbookRangeSnapshot, *, locale: str) -> tuple[str, ...]:
     if snapshot.column_headers:
         raw = snapshot.column_headers
     elif snapshot.header_row_index is not None:
@@ -832,6 +869,9 @@ def _headers(snapshot: WorkbookRangeSnapshot) -> tuple[str, ...]:
         )
     else:
         raw = ()
+    if snapshot.header_row_index is not None:
+        dates = date_names(snapshot, snapshot.header_row_index, locale=locale)
+        raw = tuple(dates.get(index, name) for index, name in enumerate(raw))
     return tuple(
         (
             str(raw[index]).strip()
@@ -846,22 +886,20 @@ def _column_type(
     snapshot: WorkbookRangeSnapshot,
     column_index: int,
     *,
-    included_rows: tuple[int, ...] | None = None,
+    included_rows: tuple[int, ...],
+    dates: SheetDates,
 ) -> DatasetColumnType:
-    allowed_rows = (
-        frozenset(included_rows) if included_rows is not None else None
-    )
-    observed: list[WorkbookCellType] = []
-    for row_index, row in enumerate(snapshot.cell_types):
-        if row_index == snapshot.header_row_index:
-            continue
-        if allowed_rows is not None and row_index not in allowed_rows:
-            continue
-        cell_type = row[column_index]
-        if cell_type not in {None, WorkbookCellType.BLANK, WorkbookCellType.ERROR}:
-            observed.append(cell_type)
-    if WorkbookCellType.DATE in observed:
+    if column_index in dates.columns:
         return DatasetColumnType.DATE
+    if any((row_index, column_index) in dates.cells for row_index in included_rows):
+        # Whole months, or dates between other text.
+        return DatasetColumnType.STRING
+    observed = [
+        cell_type
+        for row_index in included_rows
+        if (cell_type := cell_kind(snapshot, row_index, column_index))
+        not in {None, WorkbookCellType.BLANK, WorkbookCellType.ERROR}
+    ]
     values = [
         value
         for value in observed
@@ -874,11 +912,9 @@ def _column_type(
     # Formula result types are represented by the raw value matrix. Use that
     # when the engine reports only "formula".
     raw_values = tuple(
-        row[column_index]
-        for row_index, row in enumerate(snapshot.values)
-        if row_index != snapshot.header_row_index
-        and (allowed_rows is None or row_index in allowed_rows)
-        and row[column_index] is not None
+        value
+        for row_index in included_rows
+        if (value := snapshot.values[row_index][column_index]) is not None
     )
     if raw_values and all(
         isinstance(value, (int, float)) and not isinstance(value, bool)

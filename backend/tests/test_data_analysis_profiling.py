@@ -31,6 +31,9 @@ from scripts.data_analysis_agent.analysis.repositories import (
     MongoProfileCache,
     ProfileCacheError,
 )
+from scripts.data_analysis_agent.analysis.services.profiling.inference import (
+    parse_period,
+)
 from scripts.data_analysis_agent.analysis.services.versioning import (
     raw_dataset_id,
     source_version,
@@ -181,6 +184,24 @@ class DeterministicDatasetProfilerTests(unittest.TestCase):
         self.assertTrue(profile.periods_in_headers)
         self.assertFalse(profile.periods_in_rows)
         self.assertEqual(profile.orientation, TableOrientation.WIDE_TIME_SERIES)
+
+    def test_a_date_is_more_than_its_year(self) -> None:
+        """P31: 2025-01-05 became just 2025, and 05-01-2025 a day at random."""
+
+        for text, expected in {
+            "2025-01-05": ("date", "2025-01-05"),
+            "2025/1/5": ("date", "2025-01-05"),
+            "2025-01-05T10:30:00Z": ("date", "2025-01-05"),
+            "13-01-2025": ("date", "2025-01-13"),
+            "05-01-2025": None,
+            "2025-01": ("year_range", "2025-01"),
+            "2024-25": ("year_range", "2024-25"),
+            "Year Ended December 31, 2024 / Revenue": ("calendar_year", "2024"),
+            "2024 / Revenue": ("calendar_year", "2024"),
+        }.items():
+            with self.subTest(text):
+                period = parse_period(text, label="Date")
+                self.assertEqual(period and (period.format, period.label), expected)
 
     def test_common_pdf_table_shapes_are_classified(self) -> None:
         cases = (

@@ -132,10 +132,15 @@ check(
       issue("identical_rows", "2 rows are identical."),
       issue("profile_cache_missed", "Something about the pipeline."),
       issue("fixed_amount_per_row", "The rent was counted for every row."),
+      issue("unclear_dates", "01/05/2025 can mean two days."),
       issue("needs_more_detail", "A reason to stop."),
     ],
   })),
-  ["2 rows are identical.", "The rent was counted for every row."],
+  [
+    "2 rows are identical.",
+    "The rent was counted for every row.",
+    "01/05/2025 can mean two days.",
+  ],
 );
 check(
   "a failed run has no answer to explain",

@@ -15,6 +15,8 @@ division-by-zero policy.
 
 from __future__ import annotations
 
+import math
+from collections.abc import Mapping
 from datetime import date
 
 import polars as pl
@@ -39,6 +41,7 @@ from ...models.expressions import (
     UnaryExpression,
     expression_children,
 )
+from . import semantics
 
 
 class ExpressionCompilationError(ValueError):
@@ -66,6 +69,37 @@ _DATE_PART = {
     "weekday": lambda expression: expression.dt.weekday(),
 }
 
+# The day on which a label starts. 2024-25 is a fiscal year, and 2024-12 a month.
+_FIRST_DAYS = (
+    (r"^(?:FY)?(\d{4})(?:-(?:1[3-9]|[2-9]\d))?$", "${1}-01-01"),
+    (r"^(\d{4}-\d{2})$", "${1}-01"),
+    (r"^(\d{4}) Q1$", "${1}-01-01"),
+    (r"^(\d{4}) Q2$", "${1}-04-01"),
+    (r"^(\d{4}) Q3$", "${1}-07-01"),
+    (r"^(\d{4}) Q4$", "${1}-10-01"),
+    (r"^(\d{4}-\d{2}-\d{2})[T ].*$", "${1}"),
+)
+# The labels that know a part of the date. 2025 Q1 has a quarter, but no month.
+_KNOWS_MONTH = r"^(?:\d{4}|month)-(?:0[1-9]|1[0-2])"
+_KNOWS_DAY = r"^\d{4}-\d{2}-\d{2}"
+_KNOWS_PART = {
+    "year": r"^(?:FY)?\d{4}",
+    "quarter": rf"^\d{{4}} Q[1-4]$|{_KNOWS_MONTH}",
+    "month": _KNOWS_MONTH,
+    "week": _KNOWS_DAY,
+    "weekday": _KNOWS_DAY,
+    "day": _KNOWS_DAY,
+}
+
+# The label of a month, a quarter and so on.
+_LABEL = {
+    "year": lambda day: day.dt.strftime("%Y"),
+    "quarter": lambda day: pl.format("{} Q{}", day.dt.year(), day.dt.quarter()),
+    "month": lambda day: day.dt.strftime("%Y-%m"),
+    "week": lambda day: day.dt.strftime("%Y-%m-%d"),
+    "day": lambda day: day.dt.strftime("%Y-%m-%d"),
+}
+
 _TRUNC_INTERVAL = {
     "year": "1y",
     "quarter": "1q",
@@ -85,9 +119,13 @@ _STRING_TRANSFORM = {
 def compile_expression(
     expression: Expression,
     *,
-    available_columns: frozenset[str],
+    available_columns: Mapping[str, pl.DataType],
 ) -> pl.Expr:
-    """Return the Polars expression for one validated AST node."""
+    """Return the Polars expression for one validated AST node.
+
+    The columns come with their types, because a date can also be stored as a number or
+    as a label such as `2025-02`.
+    """
 
     if isinstance(expression, ColumnExpression):
         if expression.column_key not in available_columns:
@@ -102,6 +140,10 @@ def compile_expression(
 
     def child(node: Expression) -> pl.Expr:
         return compile_expression(node, available_columns=available_columns)
+
+    def type_of(value: pl.Expr) -> pl.DataType:
+        columns = pl.LazyFrame(schema=dict(available_columns))
+        return columns.select(value.alias("value")).collect_schema()["value"]
 
     if isinstance(expression, UnaryExpression):
         operand = child(expression.operand)
@@ -152,18 +194,34 @@ def compile_expression(
         return pl.coalesce([child(item) for item in expression.expressions])
 
     if isinstance(expression, CastExpression):
-        return child(expression.expression).cast(
-            polars_dtype_for(expression.target_type),
-            strict=expression.failure_policy == "error",
-        )
+        source = child(expression.expression)
+        dtype = polars_dtype_for(expression.target_type)
+        strict = expression.failure_policy == "error"
+        if dtype == pl.Date:
+            return _to_date(source, type_of(source), strict=strict)
+        if dtype.is_numeric() and type_of(source) == pl.Date:
+            days = source.cast(pl.Int64) + semantics.DATE_NUMBER_OF_1970
+            return days.cast(dtype, strict=strict)
+        inner = expression.expression
+        if dtype == pl.String and isinstance(inner, DateTruncExpression):
+            return _LABEL[inner.granularity](source)
+        return source.cast(dtype, strict=strict)
 
     if isinstance(expression, DatePartExpression):
-        return _DATE_PART[expression.part](child(expression.expression)).cast(pl.Int64)
+        source = child(expression.expression)
+        if type_of(source) == pl.String:
+            known = source.str.contains(_KNOWS_PART[expression.part])
+            # A month without a year is stored as "month-02". Any year does for it.
+            with_year = source.str.replace(r"^month-", "2000-")
+            source = pl.when(known).then(_first_day(with_year))
+        return _DATE_PART[expression.part](source).cast(pl.Int64)
 
     if isinstance(expression, DateTruncExpression):
-        return child(expression.expression).dt.truncate(
-            _TRUNC_INTERVAL[expression.granularity]
-        )
+        source = child(expression.expression)
+        if type_of(source) == pl.String:
+            known = source.str.contains(_KNOWS_PART[expression.granularity])
+            source = pl.when(known).then(_first_day(source))
+        return source.dt.truncate(_TRUNC_INTERVAL[expression.granularity])
 
     if isinstance(expression, StringTransformExpression):
         return _STRING_TRANSFORM[expression.operation](child(expression.expression))
@@ -179,6 +237,28 @@ def compile_expression(
     raise ExpressionCompilationError(
         f"unsupported expression node: {type(expression).__name__}"
     )
+
+
+def _to_date(source: pl.Expr, dtype: pl.DataType, *, strict: bool) -> pl.Expr:
+    if dtype == pl.String:
+        return _first_day(source, strict=strict)
+    if dtype.is_numeric():
+        # The time of day comes after the point.
+        days = source.cast(pl.Float64).floor()
+        no_date = ~days.is_between(1, semantics.LAST_DATE_NUMBER)
+        # Infinity makes the strict cast below fail, which is what the plan asked for.
+        days = pl.when(no_date).then(math.inf if strict else None).otherwise(days)
+        days = days - semantics.DATE_NUMBER_OF_1970
+        return days.cast(pl.Int32, strict=strict).cast(pl.Date, strict=strict)
+    return source.cast(pl.Date, strict=strict)
+
+
+def _first_day(label: pl.Expr, *, strict: bool = False) -> pl.Expr:
+    """Read a date, or the first day of a label such as 2025-02 or 2025 Q1."""
+
+    for pattern, first_day in _FIRST_DAYS:
+        label = label.str.replace(pattern, first_day)
+    return label.str.to_date("%Y-%m-%d", strict=strict)
 
 
 def polars_dtype_for(data_type: ExpressionDataType) -> pl.DataType:

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -16,6 +17,12 @@ from scripts.data_analysis_agent.analysis.models.profile import (
 )
 from scripts.data_analysis_agent.analysis.models.requirements import (
     AnalysisRequirements,
+)
+from scripts.data_analysis_agent.analysis.services.profiling.inference import (
+    observe_value,
+)
+from scripts.data_analysis_agent.analysis.services.profiling.statistics import (
+    time_statistics,
 )
 
 from ..models.datasets import (
@@ -82,6 +89,8 @@ class PlanningColumnSummary(BaseModel):
     ] = Field(default=(), max_length=3)
     minimum: float | None = None
     maximum: float | None = None
+    earliest: str | None = Field(default=None, max_length=40)
+    latest: str | None = Field(default=None, max_length=40)
     privacy_classification: DataSensitivity = DataSensitivity.NONE
 
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -328,6 +337,13 @@ class PlanningContextBuilder:
         for column in input_dataset.columns:
             profile = profile_columns.get(column.key)
             numeric = profile.numeric_statistics if profile is not None else None
+            examples = profile.example_values if profile is not None else ()
+            earliest = latest = None
+            if column.data_type in {PlanDataType.DATE, PlanDataType.PERIOD}:
+                examples, earliest, latest = _stored_times(
+                    profile,
+                    column_names=[item.label for item in profile_columns.values()],
+                )
             privacy = self._privacy_gateway.sanitize_examples(
                 column_key=column.key,
                 label=column.label,
@@ -336,7 +352,7 @@ class PlanningContextBuilder:
                     if profile is not None
                     else "unknown"
                 ),
-                values=(profile.example_values if profile is not None else ()),
+                values=examples,
                 mode=privacy_mode,
             )
             privacy_decisions.append(
@@ -362,6 +378,8 @@ class PlanningContextBuilder:
                     ),
                     minimum=numeric.minimum if numeric is not None else None,
                     maximum=numeric.maximum if numeric is not None else None,
+                    earliest=earliest if privacy.examples else None,
+                    latest=latest if privacy.examples else None,
                     privacy_classification=privacy.classification,
                 )
             )
@@ -413,6 +431,37 @@ def _privacy_summary(
         classifications={
             key: result.classification for key, result in sensitive[:500]
         },
+    )
+
+
+def _stored_times(
+    profile: ColumnProfile | None,
+    *,
+    column_names: Iterable[str],
+) -> tuple[tuple[str, ...], str | None, str | None]:
+    """Return examples of a column's times, and the first and the last one.
+
+    They are written the way the calculation gets them. "Feb 2025" becomes 2025-02, so
+    that is what a filter has to look for.
+    """
+
+    if profile is not None:
+        values = [(value, profile.label) for value in profile.example_values]
+    else:
+        # Months across the top of a sheet became this one column.
+        values = [(name, name) for name in column_names]
+    times = [
+        time
+        for value, label in values
+        if (time := observe_value(value, label=label)) is not None and time.period
+    ]
+    statistics = (
+        profile.time_statistics if profile is not None else time_statistics(times)
+    )
+    return (
+        tuple(time.period.label for time in times),
+        statistics.minimum_period if statistics is not None else None,
+        statistics.maximum_period if statistics is not None else None,
     )
 
 

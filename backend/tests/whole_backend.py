@@ -208,7 +208,8 @@ def rows_of(answer: dict[str, Any]) -> list[list[Any]]:
             f"no answer: {run['status']}, {run['outcome']}, "
             f"{run['errors_summary']}, {run['warnings_summary']}"
         )
-    return [list(row.values()) for row in answer["result"]["preview"]["rows"]]
+    preview = answer["result"]["preview"]
+    return [[row[key] for key in preview["columns"]] for row in preview["rows"]]
 
 
 def notes_of(answer: dict[str, Any]) -> dict[str, str]:

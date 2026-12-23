@@ -17,7 +17,7 @@ import polars as pl
 from ....models.plans import DeduplicateStep, FilterRowsStep, SortRowsStep
 from .. import semantics
 from ..expression_compiler import compile_expression
-from .base import Operation, register, require_columns
+from .base import Columns, Operation, register, require_columns
 
 
 def _sort_arguments(keys) -> dict[str, object]:
@@ -37,7 +37,7 @@ def _apply_filter(
     frames: Mapping[str, pl.LazyFrame],
 ) -> pl.LazyFrame:
     frame = frames[step.input_alias]
-    available = frozenset(frame.collect_schema().names())
+    available = frame.collect_schema()
     predicate = compile_expression(step.predicate, available_columns=available)
     # `fill_null` states the policy outright instead of depending on how the
     # engine happens to treat a null mask.
@@ -47,7 +47,7 @@ def _apply_filter(
 
 def _filter_guards(
     step: FilterRowsStep,
-    available: frozenset[str],
+    available: Columns,
 ) -> tuple[pl.Expr, ...]:
     if step.null_predicate_policy != "error":
         return ()
@@ -117,7 +117,7 @@ def _apply_deduplicate(
 
 def _deduplicate_guards(
     step: DeduplicateStep,
-    available: frozenset[str],
+    available: Columns,
 ) -> tuple[pl.Expr, ...]:
     if step.keep != "error":
         return ()

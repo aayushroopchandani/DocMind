@@ -23,6 +23,7 @@ from .datasets import (
     PdfTableLocator,
     SpreadsheetRangeLocator,
     TabularDataset,
+    UnclearDate,
     UploadedFileLocator,
     tabular_source_version,
 )
@@ -158,6 +159,7 @@ __all__ = [
     "TERMINAL_RUN_STATUSES",
     "TabularDataset",
     "TokenUsage",
+    "UnclearDate",
     "UploadedFileLocator",
     "WorkbookCellType",
     "WorkbookRangeSnapshot",

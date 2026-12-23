@@ -4,13 +4,14 @@ Checked on 23 December 2026 at commit `5ac7153`, first with a scripted AI and
 then with real Gemini models. [remaining.md](../remaining.md) is mostly about
 Edit mode and covers none of these problems.
 
-**In short:** P1 to P20 are fixed, and so are P33 and P34. With real Gemini, the agent
-got all 16 [data questions](#the-20-test-questions) right, five times in a row. A Total
-row or an empty row no longer changes a total, the Approve button works, and a question
-without an answer says why.
+**In short:** P1 to P20 are fixed, and so are P31, P33 and P34. With real Gemini, the
+agent got all 16 [data questions](#the-20-test-questions) right, six times in a row.
+Sales land in the right month, a Total row or an empty row no longer changes a total, the
+Approve button works, and a question without an answer says why.
 
-**Watch out:** one kind of sheet still gives a wrong total without any warning: dates by
-month ([P31](#p31-dates-are-read-wrong)).
+**Watch out:** one odd cell, such as `pending` in a number column or `TBD` among the
+dates, still stops every question about that sheet
+([P32](#p32-one-odd-cell-stops-the-whole-sheet)).
 
 Each problem is marked **Tested** (seen happening) or **Read** (found in the
 code, not run).
@@ -34,7 +35,7 @@ Work from top to bottom. Tick a box when the problem is fixed and has a test.
 
 - [x] [P7. Normal wording is rejected](#p7-normal-wording-is-rejected)
 - [x] [P8. A suggested write blocks the whole answer](#p8-a-suggested-write-blocks-the-whole-answer)
-- [ ] [P31. Dates are read wrong](#p31-dates-are-read-wrong)
+- [x] [P31. Dates are read wrong](#p31-dates-are-read-wrong)
 - [x] [P33. A Total row counts twice](#p33-a-total-row-counts-twice)
 - [x] [P34. Rows below an empty row are ignored](#p34-rows-below-an-empty-row-are-ignored)
 - [ ] [P32. One odd cell stops the whole sheet](#p32-one-odd-cell-stops-the-whole-sheet)
@@ -127,7 +128,7 @@ in P11, and one was still running when the test stopped.
 - **Why:** before it contacted the AI, LangChain unfolded the whole plan format.
   The format refers to itself in many places, so that takes about 62 trillion
   steps.
-- **What changed:** `JsonPlanner` in [`planner.py:221`](../backend/scripts/data_analysis_agent/runtime/planning/planner.py#L221)
+- **What changed:** `JsonPlanner` in [`planner.py:227`](../backend/scripts/data_analysis_agent/runtime/planning/planner.py#L227)
   asks the model for JSON directly. `PlanProposal` still checks every reply and
   refuses a bad one.
 
@@ -179,7 +180,7 @@ in P11, and one was still running when the test stopped.
 - **Why:** the plan used `compose_response`, a step that nothing can run yet.
 - **What changed:** Gemini is only offered steps that can run. The step is gone
   from [`capabilities.py:15`](../backend/scripts/data_analysis_agent/runtime/models/capabilities.py#L15)
-  and hidden in [`planner.py:153`](../backend/scripts/data_analysis_agent/runtime/planning/planner.py#L153).
+  and hidden in [`planner.py:159`](../backend/scripts/data_analysis_agent/runtime/planning/planner.py#L159).
   [P21](#p21-written-answers) brings it back.
 
 ### Tests and results for P2 to P6
@@ -208,7 +209,7 @@ was compared with a separate calculation.
 
 **Step 1 is done:** "Show sales by region" gives the right totals with a real Gemini
 model on a sheet with a date column, and one automated test runs that whole path.
-P7 and P8, which stopped some of these, are fixed now.
+P7, P8 and P31, which stopped some of these, are fixed now.
 
 ---
 
@@ -245,22 +246,36 @@ P7 and P8, which stopped some of these, are fixed now.
 
 ### P31. Dates are read wrong
 
-**Tested** with real Gemini. This one gives wrong answers without any warning. The
-blank numbers of P5 used to hide it.
+**Fixed** on 24 December 2026, and checked by clicking in the real page.
 
-- **What happens:** on a sheet with dates in 2025, "Show the monthly sales trend"
-  gave months in 2095. Some sales also landed in the wrong month, so February was
-  466.00 instead of 511.50. Dates stored as text, such as `2025-01-05`, become just
-  `2025`. A Month column such as `2025-01` works.
-- **Where:** [`workbook-snapshot.ts:108`](../frontend/my-app/lib/data-analysis/workbook-snapshot.ts#L108),
-  [`workbook_context.py:498`](../backend/scripts/data_analysis_agent/runtime/services/workbook_context.py#L498)
-  and, for text, [`inference.py:212`](../backend/scripts/data_analysis_agent/analysis/services/profiling/inference.py#L212)
-- **Why:** a spreadsheet stores a date as the number of days since 1900. The page
-  sends that number, and when the plan turns it into a date, the engine counts from
-  1970. For text, the rule that looks for a year runs before the one that looks for
-  a full date.
-- **Fix:** turn date cells into real dates when the sheet arrives. The page already
-  marks which cells are dates. For text, look for a full date first.
+- **What happened:** on a sheet with dates in 2025, "Show the monthly sales trend" gave
+  months in 2095. Some sales landed in the wrong month, so February was 466.00 instead of
+  511.50. A date stored as text, such as `2025-01-05`, became just `2025`.
+- **Why:** a sheet stores a date as the number of days since 1900, but the engine counted
+  from 1970. For text, the rule that looks for a year ran before the one for full dates.
+- **What changed:** dates are read when the sheet arrives
+  ([`sheet_dates.py`](../backend/scripts/data_analysis_agent/runtime/services/sheet_dates.py)):
+  date cells, formulas and the usual ways to write a date as text. Months across the top
+  of a sheet work too. Results are labelled "Jan 2025" or "2025 Q1", so the same month of
+  two years stays apart.
+- **5 January or 1 May?** `05/01/2025` can be both. The other dates in the column decide.
+  If they don't, the language of the browser does, and the panel says how the date was
+  read. If your language puts the day first, you can type dates that way now
+  ([`day-first-plugin.ts`](../frontend/my-app/lib/data-analysis/sheet/day-first-plugin.ts)).
+- **Fixed as well:** in America, the page showed every date one day early. In Excel files
+  from old Macs, every date was four years early.
+- **Checked with real Gemini:** the monthly trend was right for 8 of 8 ways to store a
+  date. Of the first 6, none was right before. Totals per quarter and weekday, for one
+  month and between two dates were right too.
+- **Good to know:**
+  - The time of day is left out.
+  - "What were the sales in January?" adds up the Januaries of all years in the sheet.
+  - The spreadsheet itself still reads **pasted** dates with the month first, so
+    `=MONTH(A2)` can be wrong there. The agent corrects such dates if the column shows
+    what was meant.
+- **Tests:** [`test_data_analysis_sheet_dates.py`](../backend/tests/test_data_analysis_sheet_dates.py),
+  `WholeAnswerPathTests` in [`test_data_analysis_answer_path.py`](../backend/tests/test_data_analysis_answer_path.py)
+  and `npm run verify:sheet-dates` in `frontend/my-app`.
 
 ### P33. A Total row counts twice
 
@@ -300,15 +315,15 @@ blank numbers of P5 used to hide it.
 **Tested** with a scripted AI.
 
 - **What happens:** in a sheet of 40 rows, one `pending` or `#DIV/0!` in a number
-  column stopped a question that didn't even use that column. The message,
-  "Deterministic normalization validation failed", doesn't say where to look. A
-  column of 20-digit IDs also stops the question, but there the message names the
-  column.
+  column stopped a question that didn't even use that column. So does one `TBD` among
+  the dates. The message, "Something went wrong while reading your data.", doesn't say
+  where to look. A column of 20-digit IDs also stops the question, but there the message
+  names the column.
 - **Also:** some values change without a warning. "Maybe" in a Yes/No column counts
   as No if the sheet needs cleaning, and codes such as `02104` lose the zero.
 - **Where:** [`runner.py:566`](../backend/scripts/data_analysis_agent/analysis/services/preparation/runner.py#L566),
   [`transform.py:363`](../backend/scripts/data_analysis_agent/analysis/services/preparation/transform.py#L363)
-  and [`inference.py:250`](../backend/scripts/data_analysis_agent/analysis/services/profiling/inference.py#L250)
+  and [`inference.py:281`](../backend/scripts/data_analysis_agent/analysis/services/profiling/inference.py#L281)
 - **Fix:** only stop when the question needs that column, and say which cell is the
   problem. Keep long IDs and codes with a leading zero as text, and leave "Maybe"
   blank.
@@ -474,7 +489,7 @@ blank numbers of P5 used to hide it.
 - **Test:** `npm run verify:signed-in-pages` in `frontend/my-app`.
 
 All [20 questions](#the-20-test-questions) now give a correct answer or a clear message.
-**Step 2 is done when** P31 and P32 are fixed too.
+**Step 2 is done when** P32 is fixed too.
 
 ---
 
@@ -488,7 +503,7 @@ table. Then turn `compose_response` back on:
 
 1. Let the engine run it ([`contracts.py:32`](../backend/scripts/data_analysis_agent/runtime/execution/contracts.py#L32)).
 2. Offer it again ([`capabilities.py:15`](../backend/scripts/data_analysis_agent/runtime/models/capabilities.py#L15)).
-3. In [`planner.py`](../backend/scripts/data_analysis_agent/runtime/planning/planner.py#L153), take
+3. In [`planner.py`](../backend/scripts/data_analysis_agent/runtime/planning/planner.py#L159), take
    `ComposeResponseStep` off the hidden steps and "written answers" off the list of
    things the agent can't do.
 
@@ -690,4 +705,7 @@ numbers matched a separate calculation. Questions 17 to 20 were buttons in the p
 
   The last five runs of the 16 questions all gave 16 of 16. Everything together took
   780 small AI calls and cost about $2.21.
+- **After fixing P31:** the 16 data questions again, about 140 questions about dates on
+  made-up sheets, and three by clicking in the real page: typed dates, pasted dates and
+  months across the top. That took 351 small AI calls and cost about $1.31.
 - **Not checked:** the real database and file storage, and signed-in use.

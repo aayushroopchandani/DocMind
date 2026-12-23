@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .profile import SemanticRole
 
-DATASET_NORMALIZER_VERSION = "1.4.0"
+DATASET_NORMALIZER_VERSION = "1.5.0"
 
 
 def preparation_utc_now() -> datetime:

@@ -41,6 +41,7 @@ from scripts.data_analysis_agent.runtime.models.expressions import (
     BooleanExpression,
     CaseWhenBranch,
     CaseWhenExpression,
+    CastExpression,
     CoalesceExpression,
     ColumnExpression,
     CompareExpression,
@@ -750,6 +751,14 @@ class StagingTests(unittest.TestCase):
         self.assertIsNone(frame.get_column("amount")[0])
 
 
+def _evaluate(expression, **columns):
+    """Return what an expression makes of a table with these columns."""
+
+    frame = pl.DataFrame(columns, strict=False)
+    compiled = compile_expression(expression, available_columns=frame.schema)
+    return frame.select(compiled.alias("result"))["result"].to_list()
+
+
 class ExpressionCompilerTests(unittest.TestCase):
     """Every AST node the planner may emit must compile to real behaviour.
 
@@ -766,10 +775,12 @@ class ExpressionCompilerTests(unittest.TestCase):
                 "amount": [1, 2, 3],
             }
         )
-        self.available = frozenset(self.frame.columns)
 
     def evaluate(self, expression):
-        compiled = compile_expression(expression, available_columns=self.available)
+        compiled = compile_expression(
+            expression,
+            available_columns=self.frame.schema,
+        )
         return self.frame.select(compiled.alias("result"))["result"].to_list()
 
     def _amount(self):
@@ -814,6 +825,94 @@ class ExpressionCompilerTests(unittest.TestCase):
 
         self.assertEqual(self.evaluate(quarter), [1, 1, 1])
         self.assertEqual(self.evaluate(truncated)[0], date(2026, 1, 1))
+
+    def _dates_of(self, values, **cast) -> list[date | None]:
+        expression = CastExpression(
+            expression=ColumnExpression(column_key="when"),
+            target_type="date",
+            **cast,
+        )
+        return _evaluate(expression, when=values)
+
+    def test_a_number_is_a_date_like_in_a_sheet(self) -> None:
+        self.assertEqual(
+            self._dates_of([45662, 61, 2_958_465, 0, 2_958_466, None]),
+            [date(2025, 1, 5), date(1900, 3, 1), date(9999, 12, 31), None, None, None],
+        )
+        # The time of day comes after the point.
+        self.assertEqual(self._dates_of([45662.99, 0.5]), [date(2025, 1, 5), None])
+
+    def test_a_date_is_a_number_like_in_a_sheet(self) -> None:
+        number = CastExpression(
+            expression=ColumnExpression(column_key="when"),
+            target_type="integer",
+        )
+        a_month_later = CastExpression(
+            expression=BinaryExpression(
+                operator="add",
+                left=number,
+                right=self._integer(31),
+            ),
+            target_type="date",
+        )
+
+        days = [date(2025, 1, 5), None]
+        self.assertEqual(_evaluate(number, when=days), [45662, None])
+        self.assertEqual(_evaluate(a_month_later, when=days), [date(2025, 2, 5), None])
+
+    def test_a_label_stands_for_its_first_day(self) -> None:
+        labels = {
+            "2025-02-14": date(2025, 2, 14),
+            "2025-02": date(2025, 2, 1),
+            "2025 Q3": date(2025, 7, 1),
+            "2025": date(2025, 1, 1),
+            "FY2025": date(2025, 1, 1),
+            "2024-25": date(2024, 1, 1),
+            "month-02": None,
+            "TBD": None,
+        }
+
+        self.assertEqual(self._dates_of(list(labels)), list(labels.values()))
+        with self.assertRaisesRegex(pl.exceptions.PolarsError, "conversion"):
+            self._dates_of(["2025-02", "TBD"], failure_policy="error")
+        with self.assertRaisesRegex(pl.exceptions.PolarsError, "conversion"):
+            self._dates_of([45662, 0], failure_policy="error")
+
+    def test_a_label_only_knows_some_parts_of_a_date(self) -> None:
+        labels = ["2025-02-14", "2025-02", "2025 Q3", "2025", "month-05"]
+        column = ColumnExpression(column_key="when")
+        for part, expected in {
+            "year": [2025, 2025, 2025, 2025, None],
+            "quarter": [1, 1, 3, None, 2],
+            "month": [2, 2, None, None, 5],
+            "weekday": [5, None, None, None, None],
+        }.items():
+            with self.subTest(part):
+                expression = DatePartExpression(part=part, expression=column)
+                self.assertEqual(_evaluate(expression, when=labels), expected)
+        quarter = DateTruncExpression(granularity="quarter", expression=column)
+        self.assertEqual(
+            _evaluate(quarter, when=labels),
+            [date(2025, 1, 1), date(2025, 1, 1), date(2025, 7, 1), None, None],
+        )
+
+    def test_a_part_of_a_date_as_a_label(self) -> None:
+        days = [date(2025, 2, 14), date(2024, 12, 31), None]
+        for granularity, expected in {
+            "year": ["2025", "2024", None],
+            "quarter": ["2025 Q1", "2024 Q4", None],
+            "month": ["2025-02", "2024-12", None],
+            "week": ["2025-02-10", "2024-12-30", None],
+        }.items():
+            with self.subTest(granularity):
+                label = CastExpression(
+                    expression=DateTruncExpression(
+                        granularity=granularity,
+                        expression=ColumnExpression(column_key="when"),
+                    ),
+                    target_type="period",
+                )
+                self.assertEqual(_evaluate(label, when=days), expected)
 
     def test_bounded_string_transforms(self) -> None:
         trimmed = StringTransformExpression(

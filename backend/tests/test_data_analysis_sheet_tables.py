@@ -14,6 +14,7 @@ from typing import Any
 from scripts.data_analysis_agent.runtime.models import (
     SpreadsheetContext,
     TabularDataset,
+    WorkbookRangeSnapshot,
     canonical_snapshot_hash,
 )
 from scripts.data_analysis_agent.runtime.services.workbook_context import (
@@ -34,14 +35,23 @@ def _read(
     question: str = "Show sales by region",
     formulas: Mapping[tuple[int, int], str] | None = None,
 ) -> list[TabularDataset]:
-    """Return the tables that the agent gets from this sheet."""
-
     snapshot = snapshot_from_the_page(Question(question, sheet))
     if formulas:
         cells = [list(row) for row in snapshot.formulas]
         for (row, column), formula in formulas.items():
             cells[row][column] = formula
         snapshot = snapshot.model_copy(update={"formulas": tuple(map(tuple, cells))})
+    return read_tables(snapshot, question=question)
+
+
+def read_tables(
+    snapshot: WorkbookRangeSnapshot,
+    *,
+    question: str = "Show sales by region",
+    locale: str = "en-US",
+) -> list[TabularDataset]:
+    """Return the tables that the agent gets from this sheet."""
+
     context = SpreadsheetContext(
         workbook_id="workbook-1",
         workbook_name="Sales 2025",
@@ -52,7 +62,7 @@ def _read(
         snapshot_range=snapshot.range_a1,
         snapshot_hash=canonical_snapshot_hash(snapshot),
         snapshot=snapshot,
-        locale="en-US",
+        locale=locale,
         timezone="UTC",
         captured_at=datetime.now(timezone.utc),
     )

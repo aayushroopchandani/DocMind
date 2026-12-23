@@ -101,10 +101,12 @@ def execute_recipe(recipe: NativeRecipe, *, output_path: Path) -> NativeExecutio
         return _failed(ExecutionFailureCode.SEMANTIC_VIOLATION, str(error), started)
     except pl.exceptions.PolarsError as error:
         # A cardinality violation surfaces from `join(validate=...)` as a
-        # ComputeError; it is a semantic failure, not an engine crash.
+        # ComputeError, and a cell that can't be converted as a failed "conversion".
+        # Both are semantic failures, not engine crashes.
+        reason = str(error).casefold()
         code = (
             ExecutionFailureCode.SEMANTIC_VIOLATION
-            if "validation" in str(error).casefold()
+            if "validation" in reason or "conversion" in reason
             else ExecutionFailureCode.ENGINE_CRASHED
         )
         return _failed(code, str(error), started)
@@ -205,7 +207,7 @@ def _run_stages(recipe: NativeRecipe) -> tuple[pl.DataFrame, list[StepMetrics]]:
         primary = aliases[0] if aliases else None
 
         if operation.guards is not None and primary is not None:
-            available = frozenset(lazy[primary].collect_schema().names())
+            available = lazy[primary].collect_schema()
             for expression in operation.guards(step, available):
                 batch.add_guard(step.step_id, lazy[primary].select(expression))
 

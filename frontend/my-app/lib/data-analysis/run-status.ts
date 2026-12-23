@@ -82,6 +82,7 @@ const ABOUT_THE_ANSWER = new Set([
   "sheet_not_changed",
   "sheet_table_left_out",
   "total_rows_left_out",
+  "unclear_dates",
 ]);
 
 /** Why a run ended without an answer, in the words that the backend saved. */

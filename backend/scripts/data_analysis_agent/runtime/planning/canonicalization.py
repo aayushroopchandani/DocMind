@@ -10,6 +10,7 @@ from ..models.plans import (
     GenerateDatasetStep,
     JoinStep,
     PlanColumn,
+    PlanDataType,
     PlanProposal,
     PlanStep,
     PlanWriteIntent,
@@ -26,7 +27,14 @@ from ..models.plans import (
     join_output_schema,
     step_input_aliases,
 )
-from ..models.expressions import map_expression_columns
+from ..models.expressions import (
+    CastExpression,
+    DatePartExpression,
+    DateTruncExpression,
+    Expression,
+    ExpressionDataType,
+    map_expression_columns,
+)
 from .context import PlanningContext
 
 
@@ -259,11 +267,17 @@ def _canonical_column_references(
         schema = schemas.get(step.input_alias, ())
         return step.model_copy(
             update={
-                "expression": map_expression_columns(
-                    step.expression,
-                    lambda key: _resolve_column_key(key, schema),
+                "expression": _as_label(
+                    map_expression_columns(
+                        step.expression,
+                        lambda key: _resolve_column_key(key, schema),
+                    ),
+                    step.output_column.data_type,
                 ),
-                "output_column": _may_be_blank(step.output_column),
+                "output_column": _explain_weekday(
+                    _may_be_blank(step.output_column),
+                    step.expression,
+                ),
             }
         )
     if isinstance(step, AggregateStep):
@@ -488,6 +502,35 @@ def _may_be_blank(column: PlanColumn) -> PlanColumn:
     """
 
     return column.model_copy(update={"nullable": True})
+
+
+def _as_label(expression: Expression, data_type: PlanDataType) -> Expression:
+    """Turn the month of a date into a label such as 2025-01, if the plan wants one.
+
+    Models often do. On its own, the first day of the month doesn't fit such a column.
+    """
+
+    if isinstance(expression, DateTruncExpression) and data_type in {
+        PlanDataType.PERIOD,
+        PlanDataType.STRING,
+    }:
+        return CastExpression(
+            expression=expression,
+            target_type=ExpressionDataType(data_type.value),
+        )
+    return expression
+
+
+def _explain_weekday(column: PlanColumn, expression: Expression) -> PlanColumn:
+    """Say what 5 stands for. It's a Friday here, but a Thursday in Excel."""
+
+    if (
+        not isinstance(expression, DatePartExpression)
+        or expression.part != "weekday"
+        or "mon" in column.label.casefold()
+    ):
+        return column
+    return column.model_copy(update={"label": f"{column.label[:200]} (1 = Monday)"})
 
 
 def _canonical_write_intents(

@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 from collections import Counter
 from collections.abc import Mapping, Sequence
+from datetime import date
 from typing import Any
 
 from pydantic import ValidationError
@@ -116,7 +117,7 @@ def _issue_summaries(values: object) -> tuple[RunIssueSummary, ...]:
 
 
 def _sheet_notes(handles: Sequence[DatasetHandle]) -> list[RunIssueSummary]:
-    """Say which rows of the sheet don't count, because that changes every total."""
+    """Say which rows don't count and how dates were read, because both can be wrong."""
 
     notes = []
     for handle in handles:
@@ -140,6 +141,17 @@ def _sheet_notes(handles: Sequence[DatasetHandle]) -> list[RunIssueSummary]:
                     code="rows_below_empty_row",
                     message=f"The rows in {cells} come after an empty row and have no "
                     "column names, so they may be missing from this answer.",
+                )
+            )
+        if unclear := locator.unclear_date:
+            day = date.fromisoformat(unclear.read_as)
+            other_day = day.replace(month=day.day, day=day.month)
+            notes.append(
+                RunIssueSummary(
+                    code="unclear_dates",
+                    message=f"{unclear.written} can mean two days. It was read as "
+                    f"{day.day} {day:%B %Y}. If that's wrong, write your dates like "
+                    f"{other_day}.",
                 )
             )
     return notes

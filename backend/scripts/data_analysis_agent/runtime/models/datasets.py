@@ -83,6 +83,15 @@ class PdfTableLocator(BaseModel):
         return self
 
 
+class UnclearDate(BaseModel):
+    """A date that can mean two days, such as 05/01/2025, and what it was read as."""
+
+    written: str = Field(min_length=1, max_length=60)
+    read_as: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
 class SpreadsheetRangeLocator(BaseModel):
     source_type: Literal[DatasetSourceType.SPREADSHEET_RANGE] = (
         DatasetSourceType.SPREADSHEET_RANGE
@@ -101,6 +110,7 @@ class SpreadsheetRangeLocator(BaseModel):
     total_rows_excluded: int = Field(default=0, ge=0)
     # Rows below an empty row that may belong to the table above them.
     may_belong_above: bool = False
+    unclear_date: UnclearDate | None = None
 
     model_config = ConfigDict(
         extra="forbid",
@@ -389,6 +399,7 @@ __all__ = [
     "PdfTableLocator",
     "SpreadsheetRangeLocator",
     "TabularDataset",
+    "UnclearDate",
     "UploadedFileLocator",
     "tabular_source_version",
 ]

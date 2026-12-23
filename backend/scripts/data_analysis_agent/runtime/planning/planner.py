@@ -96,6 +96,12 @@ Aggregate both columns first and divide after that. The average of the rows' own
 is a different number. A fixed amount per group, such as a rent per region, also comes
 after the totals, so that it counts once per group.
 
+A date column holds days such as 2025-01-31. A period column holds labels such as
+2025-01, 2025 Q1 or FY2025, so compare it only with a label written like its examples.
+For amounts per month, quarter or year, derive a period column with date_trunc. It gets
+such labels, and keeps January 2024 and January 2025 apart. Use date_part only for what
+repeats, such as weekdays, which run from 1 for Monday to 7 for Sunday.
+
 Every row counts, also when two rows are exactly the same. When the question asks to
 leave duplicate rows out, start with one deduplicate step that has every column of the
 table in key_columns, and use its output for the next steps, such as the totals.

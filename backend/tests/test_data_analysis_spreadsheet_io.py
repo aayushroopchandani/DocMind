@@ -6,6 +6,7 @@ import unittest
 
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Color, Font, PatternFill, Side
+from openpyxl.utils.datetime import CALENDAR_MAC_1904
 
 from scripts.data_analysis_agent.spreadsheet_io import (
     CellType,
@@ -85,6 +86,19 @@ class XlsxReaderTests(unittest.TestCase):
         self.assertIs(cell.type, CellType.DATE)
         # 2026-03-14 under the 1900 epoch.
         self.assertEqual(cell.value, 46095.0)
+
+    def test_a_file_from_an_old_mac_keeps_its_dates(self) -> None:
+        """P31: it counts from 1904, so the page showed March 2022."""
+
+        workbook = Workbook()
+        workbook.epoch = CALENDAR_MAC_1904
+        workbook.active["A1"] = dt.date(2026, 3, 14)
+        buffer = io.BytesIO()
+        workbook.save(buffer)
+
+        document = read_xlsx(buffer.getvalue(), name="old-mac.xlsx")
+
+        self.assertEqual(_cell_at(document.sheets[0], 0, 0).value, 46095.0)
 
     def test_styles_are_interned_and_resolved(self) -> None:
         header = _cell_at(self.document.sheets[0], 0, 0)

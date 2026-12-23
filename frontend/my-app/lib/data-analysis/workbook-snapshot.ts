@@ -47,7 +47,8 @@ export interface CapturedWorkbookContext {
 
 const INLINE_CELL_LIMIT = 25_000;
 const INLINE_BYTE_LIMIT = 5 * 1024 * 1024;
-const DATE_FORMAT = /(^|[^a-z])(y{2,4}|m{1,4}|d{1,4})([^a-z]|$)/i;
+/** Not part of a date: text such as the "M" for millions, colours and countries. */
+const OTHER_FORMAT_PARTS = /"[^"]*"|\\.|[_*].|\[(?!(?:h+|m+|s+)\])[^\]]*\]/gi;
 
 function normalizeA1(value: string): string {
   const cells = value.trim().replaceAll("$", "").split("!").at(-1) ?? "A1";
@@ -105,17 +106,39 @@ function primitive(value: unknown): string | number | boolean | null {
   return String(value);
 }
 
+/** Whether a number format shows a day, a month or a year. The backend has the same rule. */
+function showsDate(format: string | null): boolean {
+  const code = (format ?? "").replace(OTHER_FORMAT_PARTS, "").split(";")[0].toLowerCase();
+  // In h:mm, the m stands for minutes.
+  return /[dy]|mmm/.test(code) || (code.includes("m") && !/[hs]|\[m/.test(code));
+}
+
 function cellType(value: string | number | boolean | null, formula: string | null, format: string | null): WorkbookCellType {
+  if (typeof value === "number" && showsDate(format)) return "date";
   if (formula) return "formula";
   if (value == null || value === "") return "blank";
   if (typeof value === "boolean") return "boolean";
-  if (typeof value === "number") return format && DATE_FORMAT.test(format) ? "date" : "number";
-  return typeof value === "string" && value.startsWith("#") ? "error" : "string";
+  if (typeof value === "number") return "number";
+  return value.startsWith("#") ? "error" : "string";
 }
 
-function detectHeader(values: WorkbookRangeSnapshot["values"]): { headers: string[]; row: number | null } {
-  const first = values[0] ?? [];
-  const headers = first.map((value) => typeof value === "string" ? value.trim() : "");
+/**
+ * The names above the columns, if the first row has them.
+ *
+ * A date can be a name too, such as the months across the top of a sheet. Then there
+ * are no dates below it. The backend writes that name as 2025-01.
+ */
+function detectHeader(
+  values: WorkbookRangeSnapshot["values"],
+  cellTypes: WorkbookRangeSnapshot["cell_types"],
+): { headers: string[]; row: number | null } {
+  const [, ...rowTypes] = cellTypes;
+  const headers = (values[0] ?? []).map((value, column) => {
+    if (typeof value === "string") return value.trim();
+    const isName =
+      cellTypes[0][column] === "date" && !rowTypes.some((row) => row[column] === "date");
+    return isName ? String(value) : "";
+  });
   if (
     headers.length > 0 &&
     headers.every(Boolean) &&
@@ -204,14 +227,15 @@ function readCells(
       return explicit || model?.s?.n?.pattern || null;
     }),
   );
-  const header = detectHeader(values);
+  const cellTypes = values.map((row, rowIndex) => row.map((value, columnIndex) =>
+    cellType(value, formulas[rowIndex][columnIndex], numberFormats[rowIndex][columnIndex]),
+  ));
+  const header = detectHeader(values, cellTypes);
   return {
     range_a1: snapshotRange,
     values,
     formulas,
-    cell_types: values.map((row, rowIndex) => row.map((value, columnIndex) =>
-      cellType(value, formulas[rowIndex][columnIndex], numberFormats[rowIndex][columnIndex]),
-    )),
+    cell_types: cellTypes,
     number_formats: numberFormats,
     column_headers: header.headers,
     header_row_index: header.row,

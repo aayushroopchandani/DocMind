@@ -25,6 +25,8 @@ import {
   setRevisionCommitHandler,
 } from "@/lib/data-analysis/patches/revision-coordinator";
 import { pickedRange } from "@/lib/data-analysis/range-label";
+import { writesDayFirst } from "@/lib/data-analysis/sheet/day-first";
+import { DayFirstPlugin } from "@/lib/data-analysis/sheet/day-first-plugin";
 import { addWorksheet } from "@/lib/data-analysis/sheet/structure-commands";
 import { getUniverBridge } from "@/lib/data-analysis/univer-bridge";
 import { docmindUniverTheme } from "@/lib/data-analysis/univer-theme";
@@ -70,6 +72,7 @@ export default function UniverHost() {
           // The surrounding IDE owns initial focus (analyst composer, tabs).
           disableAutoFocus: true,
         }),
+        { plugins: writesDayFirst(navigator.language) ? [DayFirstPlugin] : [] },
       ],
     });
 

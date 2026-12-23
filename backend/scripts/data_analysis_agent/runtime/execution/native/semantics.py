@@ -17,8 +17,9 @@ from __future__ import annotations
 from typing import Final
 
 
-NATIVE_SEMANTICS_VERSION: Final = "2.0"
-"""2.0 widened the policy from five operations to the full native set."""
+NATIVE_SEMANTICS_VERSION: Final = "2.1"
+"""2.0 widened the policy from five operations to the full native set. 2.1 counts the
+days of a date like a spreadsheet, and reads labels such as `2025-02` as dates."""
 
 
 # ---------------------------------------------------------------- global scope
@@ -30,6 +31,16 @@ DATE_INPUT_FORMAT: Final = "iso-8601"
 """Dates are parsed as ISO calendar dates only. Ambiguous regional forms such as
 `03/04/2026` are rejected rather than guessed; Phase 7 normalization is where a
 source's date convention is resolved."""
+
+DATE_NUMBER_OF_1970: Final = 25_569
+"""A number that becomes a date, or the other way round, counts the days since 1900,
+like the cells of a sheet. Polars counts from 1970, which is this day in a sheet."""
+
+LAST_DATE_NUMBER: Final = 2_958_465
+"""31 December 9999, the last day that a sheet knows. The first one is number 1."""
+
+PERIOD_AS_DATE: Final = "first_day"
+"""A label such as `2025-02` or `2025 Q1` stands for the day on which it starts."""
 
 DECIMAL_SCALE: Final = 6
 """Default scale for a derived numeric value with no declared rounding."""
@@ -113,6 +124,9 @@ def semantics_fingerprint() -> dict[str, object]:
         "timezone": TIMEZONE,
         "locale": LOCALE,
         "date_input_format": DATE_INPUT_FORMAT,
+        "date_number_of_1970": DATE_NUMBER_OF_1970,
+        "last_date_number": LAST_DATE_NUMBER,
+        "period_as_date": PERIOD_AS_DATE,
         "decimal_scale": DECIMAL_SCALE,
         "rounding_mode": ROUNDING_MODE,
         "integer_overflow_policy": INTEGER_OVERFLOW_POLICY,
@@ -136,14 +150,17 @@ __all__ = [
     "AGGREGATE_FUNCTIONS",
     "ALLOW_NON_FINITE_FLOATS",
     "DATE_INPUT_FORMAT",
+    "DATE_NUMBER_OF_1970",
     "DECIMAL_SCALE",
     "EMPTY_STRING_IS_NOT_NULL",
     "INTEGER_OVERFLOW_POLICY",
     "JOIN_COLLISION_POLICY",
+    "LAST_DATE_NUMBER",
     "LOCALE",
     "MAXIMUM_COLUMN_KEY_LENGTH",
     "NATIVE_SEMANTICS_VERSION",
     "NULLS_SORT_LAST_DEFAULT",
+    "PERIOD_AS_DATE",
     "PIVOT_EMPTY_CELL",
     "ROUNDING_MODE",
     "ROW_ORDER_IS_INPUT_ORDER",

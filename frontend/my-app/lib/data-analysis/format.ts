@@ -12,6 +12,9 @@
  * It also makes the formatting testable: a check that expects `98,211.50` is
  * asserting behaviour rather than the locale of whichever machine ran it.
  *
+ * A day has no time zone, so days are read and written in UTC. In the local one,
+ * 1 January became 31 December for everyone in America.
+ *
  * Formatters are constructed once and reused. Building an `Intl.NumberFormat`
  * is comparatively expensive, and a result table asks for the same one several
  * hundred times.
@@ -32,10 +35,19 @@ const MONEY = new Intl.NumberFormat(UI_LOCALE, {
 });
 
 const DATE = new Intl.DateTimeFormat(UI_LOCALE, {
+  timeZone: "UTC",
   year: "numeric",
   month: "short",
   day: "numeric",
 });
+
+const MONTH_OF_YEAR = new Intl.DateTimeFormat(UI_LOCALE, {
+  timeZone: "UTC",
+  year: "numeric",
+  month: "short",
+});
+
+const MONTH = new Intl.DateTimeFormat(UI_LOCALE, { timeZone: "UTC", month: "long" });
 
 const DATE_TIME = new Intl.DateTimeFormat(UI_LOCALE, {
   year: "numeric",
@@ -66,7 +78,19 @@ export function formatCount(value: number): string {
  * the raw value beats inventing one.
  */
 export function formatInstant(value: string, withTime: boolean): string {
-  const parsed = new Date(value);
+  const parsed = new Date(withTime ? value : value.slice(0, 10));
   if (Number.isNaN(parsed.getTime())) return value;
   return withTime ? DATE_TIME.format(parsed) : DATE.format(parsed);
+}
+
+/**
+ * Write the label of a month for reading: `2025-01` becomes `Jan 2025`, and
+ * `month-01`, from a sheet without years, becomes `January`. Others, such as
+ * `2025 Q1`, are fine as they are.
+ */
+export function formatPeriod(value: string): string {
+  const [, year, month] = /^(\d{4}|month)-(0[1-9]|1[0-2])$/.exec(value) ?? [];
+  if (!month) return value;
+  if (year === "month") return MONTH.format(new Date(`2000-${month}-01`));
+  return MONTH_OF_YEAR.format(new Date(`${value}-01`));
 }

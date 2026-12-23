@@ -37,6 +37,7 @@ export type PlanDataType =
   | "percentage"
   | "date"
   | "datetime"
+  | "period"
   | "boolean"
   | "category";
 

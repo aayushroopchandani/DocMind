@@ -28,6 +28,16 @@ _MISSING_TEXT = {
 }
 _BOOLEAN_TRUE = {"true", "yes", "y"}
 _BOOLEAN_FALSE = {"false", "no", "n"}
+# The time of day after a date. It is recognized, but only the day counts.
+TIME_OF_DAY = (
+    r"(?:(?:,?\s+|t)\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:\s*[ap]\.?m\.?)?"
+    r"(?:\s*(?:z|utc|gmt|[+-]\d{2}:?\d{2}))?)?"
+)
+_YEAR_FIRST_DATE_RE = re.compile(
+    r"^(?P<year>(?:19|20)\d{2})(?P<separator>[-/.])(?P<month>\d{1,2})(?P=separator)"
+    rf"(?P<day>\d{{1,2}}){TIME_OF_DAY}$",
+    re.IGNORECASE,
+)
 _CALENDAR_YEAR_RE = re.compile(r"^(?P<year>(?:19|20)\d{2})$")
 _FISCAL_YEAR_RE = re.compile(
     r"^(?:fy|fiscal\s*year)\s*['’]?(?P<year>(?:19|20)?\d{2})$",
@@ -49,10 +59,13 @@ _QUARTER_RE = re.compile(
     r"(?P<y2>(?:19|20)\d{2})\s*[-/]?\s*q(?P<q2>[1-4]))$",
     re.IGNORECASE,
 )
+MONTH_NAME = (
+    r"(?P<month>jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|"
+    r"jun(?:e)?|jul(?:y)?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|"
+    r"nov(?:ember)?|dec(?:ember)?)"
+)
 _MONTH_RE = re.compile(
-    r"^(?P<month>jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|"
-    r"jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|"
-    r"nov(?:ember)?|dec(?:ember)?)(?:\s+|[-/])?(?P<year>(?:19|20)\d{2})?$",
+    rf"^{MONTH_NAME}(?:\s+|[-/])?(?P<year>(?:19|20)\d{{2}})?$",
     re.IGNORECASE,
 )
 _NUMERIC_RE = re.compile(r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$")
@@ -77,7 +90,7 @@ _UNIT_SCALE_PATTERNS = (
     (re.compile(r"\b(?:crore|crores)\b", re.IGNORECASE), "crore"),
     (re.compile(r"\b(?:lakh|lakhs)\b", re.IGNORECASE), "lakh"),
 )
-_MONTH_NUMBERS = {
+MONTH_NUMBERS = {
     "jan": 1,
     "feb": 2,
     "mar": 3,
@@ -144,20 +157,47 @@ def _four_digit_year(value: str) -> int:
     return 2000 + year if year < 100 else year
 
 
+def calendar_date(year: int, month: int, day: int) -> date | None:
+    try:
+        return date(year, month, day)
+    except ValueError:
+        return None
+
+
+def parse_year_first_date(text: str) -> date | None:
+    """Read a date that can't be misunderstood, such as 2025-01-05 or 2025/1/5 10:30."""
+
+    match = _YEAR_FIRST_DATE_RE.fullmatch(text)
+    if match is None:
+        return None
+    return calendar_date(
+        int(match.group("year")),
+        int(match.group("month")),
+        int(match.group("day")),
+    )
+
+
+def _date_period(value: date) -> PeriodValue:
+    return PeriodValue(
+        "date",
+        value.isoformat(),
+        (value.year, value.month, value.day),
+    )
+
+
 def parse_period(value: Any, *, label: str = "") -> PeriodValue | None:
     if isinstance(value, datetime):
-        normalized = value.date().isoformat()
-        return PeriodValue("date", normalized, (value.year, value.month, value.day))
+        return _date_period(value.date())
     if isinstance(value, date):
-        return PeriodValue(
-            "date",
-            value.isoformat(),
-            (value.year, value.month, value.day),
-        )
+        return _date_period(value)
 
     text = normalize_text(value)
     if not text:
         return None
+    # Before looking for a year, because 2025-01-05 is more than the year 2025.
+    full_date = parse_year_first_date(text)
+    if full_date is not None:
+        return _date_period(full_date)
     match = _FISCAL_YEAR_RE.fullmatch(text)
     if match:
         year = _four_digit_year(match.group("year"))
@@ -186,7 +226,7 @@ def parse_period(value: Any, *, label: str = "") -> PeriodValue | None:
         )
     match = _MONTH_RE.fullmatch(text)
     if match:
-        month = _MONTH_NUMBERS[match.group("month")[:3].casefold()]
+        month = MONTH_NUMBERS[match.group("month")[:3].casefold()]
         year_text = match.group("year")
         year = int(year_text) if year_text else 0
         return PeriodValue(
@@ -223,28 +263,19 @@ def parse_period(value: Any, *, label: str = "") -> PeriodValue | None:
             )
         return PeriodValue("calendar_year", str(year), (year, 0, 0), year)
 
-    iso_candidate = text.replace("/", "-")
     try:
-        parsed = date.fromisoformat(iso_candidate)
+        return _date_period(date.fromisoformat(text))
     except ValueError:
-        parsed = None
-    if parsed is not None:
-        return PeriodValue(
-            "date",
-            parsed.isoformat(),
-            (parsed.year, parsed.month, parsed.day),
-        )
+        pass
+    readings = set()
     for pattern in ("%d-%m-%Y", "%m-%d-%Y", "%d-%b-%Y", "%b-%d-%Y"):
         try:
-            parsed_date = datetime.strptime(text, pattern).date()
+            readings.add(datetime.strptime(text, pattern).date())
         except ValueError:
             continue
-        return PeriodValue(
-            "date",
-            parsed_date.isoformat(),
-            (parsed_date.year, parsed_date.month, parsed_date.day),
-        )
-    return None
+    # 05-01-2025 can be in January or in May. One value alone can't tell, and a guess
+    # for each value would put a column's dates in different months.
+    return _date_period(readings.pop()) if len(readings) == 1 else None
 
 
 def parse_number(value: Any) -> tuple[float, bool] | None:

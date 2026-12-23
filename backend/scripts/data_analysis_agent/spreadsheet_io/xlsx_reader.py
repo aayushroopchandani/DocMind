@@ -19,7 +19,7 @@ from typing import Any, Final
 
 from openpyxl import load_workbook
 from openpyxl.utils import get_column_letter
-from openpyxl.utils.datetime import CALENDAR_MAC_1904, to_excel
+from openpyxl.utils.datetime import to_excel
 from openpyxl.workbook.workbook import Workbook
 from openpyxl.worksheet.worksheet import Worksheet as OpenpyxlWorksheet
 
@@ -35,7 +35,6 @@ from scripts.data_analysis_agent.spreadsheet_io.workbook_model import (
     CellType,
     ColumnMeta,
     ConversionWarning,
-    DateSystem,
     RowMeta,
     StyleTable,
     WorkbookDocument,
@@ -80,8 +79,12 @@ class _WarningCollector:
         return list(self._warnings.values())
 
 
-def _serial_from_datetime(value: Any, epoch: dt.datetime) -> float | None:
-    """Excel serial number for a date-like value, or None if unsupported."""
+def _serial_from_datetime(value: Any) -> float | None:
+    """Excel serial number for a date-like value, or None if unsupported.
+
+    It always counts from 1900, as the grid does. Files from an old Mac count from
+    1904, so their own numbers would show every date four years too early.
+    """
 
     if isinstance(value, dt.timedelta):
         return value.total_seconds() / _SECONDS_PER_DAY
@@ -91,7 +94,7 @@ def _serial_from_datetime(value: Any, epoch: dt.datetime) -> float | None:
         ) / _SECONDS_PER_DAY + value.microsecond / (_SECONDS_PER_DAY * 1_000_000)
     if isinstance(value, (dt.datetime, dt.date)):
         try:
-            return float(to_excel(value, epoch))
+            return float(to_excel(value))
         except (ValueError, OverflowError):
             # Dates before the epoch have no serial representation.
             return None
@@ -101,7 +104,6 @@ def _serial_from_datetime(value: Any, epoch: dt.datetime) -> float | None:
 def _read_cell(
     cell: Any,
     *,
-    epoch: dt.datetime,
     styles: StyleTable,
     limits: SpreadsheetLimits,
     warnings: _WarningCollector,
@@ -146,7 +148,7 @@ def _read_cell(
         cell_type = CellType.BOOLEAN
         resolved = value
     elif isinstance(value, (dt.datetime, dt.date, dt.time, dt.timedelta)):
-        serial = _serial_from_datetime(value, epoch)
+        serial = _serial_from_datetime(value)
         if serial is None:
             warnings.add(
                 "date_out_of_range",
@@ -248,7 +250,6 @@ def _read_sheet(
     sheet: OpenpyxlWorksheet,
     *,
     index: int,
-    epoch: dt.datetime,
     styles: StyleTable,
     limits: SpreadsheetLimits,
     warnings: _WarningCollector,
@@ -280,7 +281,6 @@ def _read_sheet(
             for cell in row:
                 converted = _read_cell(
                     cell,
-                    epoch=epoch,
                     styles=styles,
                     limits=limits,
                     warnings=warnings,
@@ -400,7 +400,6 @@ def read_xlsx(
             f"Workbook has more than {limits.max_sheets} sheets.",
         )
 
-        epoch = workbook.epoch
         styles = StyleTable(limits.max_styles)
         sheets: list[Worksheet] = []
         used_cells = 0
@@ -410,7 +409,6 @@ def read_xlsx(
             converted = _read_sheet(
                 sheet,
                 index=index,
-                epoch=epoch,
                 styles=styles,
                 limits=limits,
                 warnings=warnings,
@@ -428,11 +426,6 @@ def read_xlsx(
 
         return WorkbookDocument(
             name=name,
-            date_system=(
-                DateSystem.EXCEL_1904
-                if epoch == CALENDAR_MAC_1904
-                else DateSystem.EXCEL_1900
-            ),
             sheets=sheets,
             styles=styles.as_list(),
             warnings=warnings.as_list(),

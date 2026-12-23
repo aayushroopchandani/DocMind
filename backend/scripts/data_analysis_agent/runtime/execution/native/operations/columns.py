@@ -29,6 +29,7 @@ from .. import semantics
 from ..expression_compiler import compile_expression, strict_zero_divisors
 from ..schema import polars_dtype
 from .base import (
+    Columns,
     NativeExecutionSemanticError,
     Operation,
     register,
@@ -129,7 +130,7 @@ def _apply_derive(
     frames: Mapping[str, pl.LazyFrame],
 ) -> pl.LazyFrame:
     frame = frames[step.input_alias]
-    available = frozenset(frame.collect_schema().names())
+    available = frame.collect_schema()
     value = compile_expression(step.expression, available_columns=available)
     output = step.output_column
     if step.rounding_scale is not None and output.data_type in NUMERIC_OUTPUTS:
@@ -142,7 +143,7 @@ def _apply_derive(
 
 def _derive_guards(
     step: DeriveColumnStep,
-    available: frozenset[str],
+    available: Columns,
 ) -> tuple[pl.Expr, ...]:
     return tuple(
         (compile_expression(divisor, available_columns=available) == 0)

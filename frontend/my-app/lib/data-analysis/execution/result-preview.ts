@@ -24,6 +24,7 @@ import type {
 import {
   formatCount,
   formatInstant,
+  formatPeriod,
   numberFormatter,
   type NumberStyle,
 } from "@/lib/data-analysis/format";
@@ -116,6 +117,10 @@ function formatCell(
       align,
       muted: false,
     };
+  }
+
+  if (column.dataType === "period") {
+    return { text: formatPeriod(value), align, muted: false };
   }
 
   // The publisher already caps text length and neutralises anything that could

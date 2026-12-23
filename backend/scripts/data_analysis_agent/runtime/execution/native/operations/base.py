@@ -15,7 +15,7 @@ failure before anything is published.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
 
 import polars as pl
@@ -31,9 +31,12 @@ class NativeExecutionSemanticError(ValueError):
     """A declared runtime policy was violated by the actual data."""
 
 
+Columns = Mapping[str, pl.DataType]
+"""The columns of a table with their types, such as the schema of a frame."""
+
 LazyApply = Callable[[PlanStep, Mapping[str, pl.LazyFrame]], pl.LazyFrame]
 EagerApply = Callable[[PlanStep, Mapping[str, pl.DataFrame]], pl.DataFrame]
-GuardBuilder = Callable[[PlanStep, frozenset[str]], tuple[pl.Expr, ...]]
+GuardBuilder = Callable[[PlanStep, Columns], tuple[pl.Expr, ...]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,7 +78,7 @@ def registered_kinds() -> frozenset[str]:
 
 def require_columns(
     keys: tuple[str, ...],
-    available: frozenset[str],
+    available: Collection[str],
     *,
     step_id: str,
 ) -> None:
@@ -90,6 +93,7 @@ def require_columns(
 
 
 __all__ = [
+    "Columns",
     "EagerApply",
     "GuardBuilder",
     "LazyApply",

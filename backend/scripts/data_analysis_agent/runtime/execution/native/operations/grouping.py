@@ -22,6 +22,7 @@ from ....models.plans import AggregateStep, PivotStep, UnpivotStep
 from .. import semantics
 from ..schema import polars_dtype
 from .base import (
+    Columns,
     NativeExecutionSemanticError,
     Operation,
     register,
@@ -104,7 +105,7 @@ def _apply_aggregate(
 
 def _aggregate_guards(
     step: AggregateStep,
-    available: frozenset[str],
+    available: Columns,
 ) -> tuple[pl.Expr, ...]:
     return tuple(
         pl.col(metric.input_column_key).null_count().alias(f"aggregate_null_{index}")

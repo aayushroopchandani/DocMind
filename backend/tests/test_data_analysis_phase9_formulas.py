@@ -331,7 +331,7 @@ class NativePreviewTests(unittest.TestCase):
         native = to_native_expression(spec.expression)
         compiled = compile_expression(
             native,
-            available_columns=frozenset(self.frame.columns),
+            available_columns=self.frame.schema,
         )
         return self.frame.select(compiled.alias("result"))["result"].to_list()
 
