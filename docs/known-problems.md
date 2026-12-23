@@ -4,12 +4,15 @@ Checked on 23 December 2026 at commit `5ac7153`, first with a scripted AI and
 then with real Gemini models. [remaining.md](../remaining.md) is mostly about
 Edit mode and covers none of these problems.
 
-**In short:** P1 is fixed, so PDF chat, topic quizzes and summaries work again.
-The agent still can't answer any question. P2 to P6 sit one behind the other on
-its main path, so fixing one only uncovers the next.
+**In short:** P1 to P6 are fixed. PDF chat, topic quizzes and summaries work
+again, and the agent now gives its first answers. With real Gemini, 10 of 21
+questions came back right. P8 stopped 6 of the others and P7 stopped 3.
 
-The core works, though. With P1 to P8 and P12 worked around in a test copy, real
-Gemini got all 16 data questions right, in about 8 seconds each.
+**Watch out:** questions by month can show wrong dates and totals without any
+warning ([P31](#p31-dates-are-read-wrong)).
+
+There is a good reason to go on. With P1 to P8 and P12 worked around in a test
+copy, real Gemini got all 16 data questions right, in about 8 seconds each.
 
 Each problem is marked **Tested** (seen happening) or **Read** (found in the
 code, not run).
@@ -23,16 +26,18 @@ Work from top to bottom. Tick a box when the problem is fixed and has a test.
 **Step 1: stops every answer**
 
 - [x] [P1. The main Gemini model is gone](#p1-the-main-gemini-model-is-gone)
-- [ ] [P2. The backend freezes while planning](#p2-the-backend-freezes-while-planning)
-- [ ] [P3. Calculations crash on the MongoDB id](#p3-calculations-crash-on-the-mongodb-id)
-- [ ] [P4. Sorted results are rejected](#p4-sorted-results-are-rejected)
-- [ ] [P5. Numbers come back blank](#p5-numbers-come-back-blank)
-- [ ] [P6. Plans with a written answer finish with nothing](#p6-plans-with-a-written-answer-finish-with-nothing)
+- [x] [P2. The backend freezes while planning](#p2-the-backend-freezes-while-planning)
+- [x] [P3. Calculations crash on the MongoDB id](#p3-calculations-crash-on-the-mongodb-id)
+- [x] [P4. Sorted results are rejected](#p4-sorted-results-are-rejected)
+- [x] [P5. Numbers come back blank](#p5-numbers-come-back-blank)
+- [x] [P6. Plans with a written answer finish with nothing](#p6-plans-with-a-written-answer-finish-with-nothing)
 
 **Step 2: wrong or missing answers**
 
 - [ ] [P7. Normal wording is rejected](#p7-normal-wording-is-rejected)
 - [ ] [P8. A suggested write blocks the whole answer](#p8-a-suggested-write-blocks-the-whole-answer)
+- [ ] [P31. Dates are read wrong](#p31-dates-are-read-wrong)
+- [ ] [P32. One odd cell stops the whole sheet](#p32-one-odd-cell-stops-the-whole-sheet)
 - [ ] [P9. Identical rows are deleted](#p9-identical-rows-are-deleted)
 - [ ] [P10. One selected cell replaces the whole table](#p10-one-selected-cell-replaces-the-whole-table)
 - [ ] [P11. A busy AI service looks like a bad question](#p11-a-busy-ai-service-looks-like-a-bad-question)
@@ -113,97 +118,96 @@ in P11, and one was still running when the test stopped.
 
 ### P2. The backend freezes while planning
 
-**Tested.** Broken since `5164061` (15 August 2026).
+**Fixed** on 23 December 2026.
 
-- **What happens:** any question that reaches planning uses a full CPU core and
-  more and more memory. The backend stops answering every request until it is
+- **What happened:** any question that reached planning used a full CPU core and
+  more and more memory. The backend stopped answering every request until it was
   restarted.
-- **Where:** `get_planning_llm` in [`planner.py:191`](../backend/scripts/data_analysis_agent/runtime/planning/planner.py#L191)
-- **Why:** before it contacts the AI, LangChain unfolds the whole plan format.
+- **Why:** before it contacted the AI, LangChain unfolded the whole plan format.
   The format refers to itself in many places, so that takes about 62 trillion
-  steps. Before that commit it took 0.03 seconds.
-- **Fix:** ask the model for JSON directly. `PlanProposal` already checks the
-  reply afterwards. This version was tested with the project's own planner class,
-  and it still refuses a bad reply:
-
-```python
-class JsonPlanner:
-    def __init__(self, llm):
-        self._llm = llm.bind(response_format={"type": "json_object"})
-
-    async def ainvoke(self, messages, **kwargs):
-        raw = await self._llm.ainvoke(messages, **kwargs)
-        return {"raw": raw, "parsed": None, "parsing_error": None}
-```
-
-`get_planning_llm` then returns `JsonPlanner(llm)` instead of
-`llm.with_structured_output(...)`.
+  steps.
+- **What changed:** `JsonPlanner` in [`planner.py:182`](../backend/scripts/data_analysis_agent/runtime/planning/planner.py#L182)
+  asks the model for JSON directly. `PlanProposal` still checks every reply and
+  refuses a bad one.
 
 ### P3. Calculations crash on the MongoDB id
 
-**Tested.** Broken since `9f2e8b7` (17 August 2026).
+**Fixed** on 23 December 2026.
 
-- **What happens:** the run fails with "The data-analysis pipeline could not
+- **What happened:** the run failed with "The data-analysis pipeline could not
   complete."
-- **Where:** [`executions.py`](../backend/scripts/data_analysis_agent/runtime/repositories/executions.py#L356),
-  lines 185, 201, 225 and 356
 - **Why:** MongoDB adds an `_id` field to every record, but `AnalysisExecution`
-  refuses unknown fields. None of the 5 stored records could be read back.
-- **Fix:** leave `_id` out when reading, with `{"_id": 0}`, as `runs.py` and
-  `artifacts.py` already do.
-- **Also:** `patches.py` and `reservations.py` have the same mistake (read, not
-  run), so Edit mode will hit it later.
+  refuses unknown fields.
+- **What changed:** every read in [`executions.py`](../backend/scripts/data_analysis_agent/runtime/repositories/executions.py#L171)
+  leaves `_id` out. `patches.py` and `reservations.py`, which Edit mode needs, had
+  the same mistake and got the same fix.
 
 ### P4. Sorted results are rejected
 
-**Tested.** Broken since `87eea41` (16 August 2026).
+**Fixed** on 23 December 2026.
 
-- **What happens:** the run fails with "the worker's content hash does not match
-  the published bytes".
-- **Where:** [`engine.py:69`](../backend/scripts/data_analysis_agent/runtime/execution/native/engine.py#L69)
-  and [`grouping.py:98`](../backend/scripts/data_analysis_agent/runtime/execution/native/operations/grouping.py#L98).
-  The check itself is in [`validation.py:300`](../backend/scripts/data_analysis_agent/runtime/execution/results/validation.py#L300).
-- **Why:** the result is fingerprinted before saving and again after reading it
-  back. Polars includes a "this column is sorted" note in those bytes, and saving
-  the file drops it. Every grouped result is sorted, so every "X by Y" answer
-  fails even though its numbers are right.
-- **Fix:** in `execute_recipe`, save the file first, then fingerprint
-  `pl.read_ipc(output_path)`. Tested on its own: sorted and ranked results pass,
-  and a changed file is still caught.
+- **What happened:** every "X by Y" answer failed with "the worker's content hash
+  does not match the published bytes", even though its numbers were right.
+- **Why:** the result was fingerprinted before it was saved. Polars counts a "this
+  column is sorted" note in the fingerprint, and saving the file drops that note.
+- **What changed:** [`engine.py:79`](../backend/scripts/data_analysis_agent/runtime/execution/native/engine.py#L79)
+  saves the file first and then fingerprints what it reads back. A changed file is
+  still caught.
 
 ### P5. Numbers come back blank
 
-**Tested.** Broken since `87eea41` (16 August 2026).
+**Fixed** on 23 December 2026.
 
-- **What happens:** the run says it succeeded, but every total and average is
+- **What happened:** the run said it succeeded, but every total and average was
+  empty. This hit any sheet that needs cleaning, such as one with a month column,
+  an empty cell or values like `$1,200`.
+- **Why:** cleaning writes numbers as text, and the next step read that text as
   empty.
-- **Where:** [`transform.py:86`](../backend/scripts/data_analysis_agent/analysis/services/preparation/transform.py#L86)
-  writes cleaned numbers as text, and [`staging.py:58`](../backend/scripts/data_analysis_agent/runtime/execution/native/staging.py#L58)
-  reads that text as empty.
-- **Which sheets:** any sheet that needs cleaning, such as one with a date, month
-  or year column, an empty cell, a Total row, repeated rows or values like
-  `$1,200`. A sheet of plain numbers and names is fine.
-- **Fix:** in `_coerce`, turn number text back into a number. If it can't be
-  read, stop with an error instead of leaving a blank. With the first part in
-  place, the totals matched a separate calculation.
+- **What changed:** [`staging.py:108`](../backend/scripts/data_analysis_agent/runtime/execution/native/staging.py#L108)
+  turns that text back into a number. If it can't, the run stops and names the
+  column instead of leaving a blank.
+- **Fixed as well:** Yes/No columns came back blank, and so did text with a unit in
+  it, such as "10%, BOGO, free". An empty column with a header stopped every
+  question about the sheet.
 
 ### P6. Plans with a written answer finish with nothing
 
-**Tested** with real Gemini. The first 3 questions all ended this way, including
-"Show sales by region".
+**Fixed** on 23 December 2026.
 
-- **What happens:** the run ends as "succeeded" with no table and no text.
-- **Where:** [`capabilities.py:11`](../backend/scripts/data_analysis_agent/runtime/models/capabilities.py#L11)
-  offers the planner 13 operations, but [`contracts.py:31`](../backend/scripts/data_analysis_agent/runtime/execution/contracts.py#L31)
-  can only run 12. The missing one is `compose_response`.
-- **Fix:** until [P21](#p21-written-answers) is built, take `compose_response` off
-  that list and add `ComposeResponseStep` to the hidden steps in
-  [`planner.py:120`](../backend/scripts/data_analysis_agent/runtime/planning/planner.py#L120).
-  Tested: Gemini then only plans steps that can run.
+- **What happened:** the run ended as "succeeded" with no table and no text.
+- **Why:** the plan used `compose_response`, a step that nothing can run yet.
+- **What changed:** Gemini is only offered steps that can run. The step is gone
+  from [`capabilities.py:15`](../backend/scripts/data_analysis_agent/runtime/models/capabilities.py#L15)
+  and hidden in [`planner.py:120`](../backend/scripts/data_analysis_agent/runtime/planning/planner.py#L120).
+  [P21](#p21-written-answers) brings it back.
 
-**Step 1 is done when** "Show sales by region" gives the right totals with a real
-Gemini model on a sheet with a date column, and one automated test runs that
-whole path with the real planner setup, a real MongoDB and real publishing.
+### Tests and results for P2 to P6
+
+**Tests:** [`test_data_analysis_answer_path.py`](../backend/tests/test_data_analysis_answer_path.py)
+has tests for every problem that fail on the old code. The last one sends "Show
+sales by region" through the whole backend, on a sheet with a date column. It uses
+the real planner setup and a real MongoDB, with a scripted AI and uploaded files
+kept in memory. The tests start a temporary MongoDB by themselves. Without `mongod`
+on the computer, the ones that need it are skipped.
+
+**Checked with real Gemini:** a made-up sheet with 36 rows, real dates, a missing
+number and an empty column. The question in the real page used 6 rows. Every number
+was compared with a separate calculation.
+
+| Question | Asked | Result |
+| --- | --- | --- |
+| Show sales by region | 6 times | 3 right, 3 stopped by P8 |
+| Which region has the highest sales? | 3 times, once in the real page | 3 right |
+| What are the sales in the North region? | Twice | 2 right |
+| Compare sales and cost for each region | Twice | 1 right, 1 stopped by P8 |
+| Plot sales per region | Twice | 1 right, 1 stopped by P8 |
+| What is the average price per product? | Twice | 1 stopped by P7, 1 by P8 |
+| Total units sold per product | Twice | 2 stopped by P7 |
+| Show the monthly sales trend | Twice | 1 with wrong dates, 1 stopped, both by P31 |
+
+**Step 1 is done:** "Show sales by region" gives the right totals with a real Gemini
+model on a sheet with a date column, and one automated test runs that whole path.
+It just doesn't work every time until P8 is fixed.
 
 ---
 
@@ -245,6 +249,46 @@ whole path with the real planner setup, a real MongoDB and real publishing.
   example in `_draft` ([`service.py:516`](../backend/scripts/data_analysis_agent/runtime/planning/service.py#L516)).
   Nothing gets written either way. In the test copy, 7 of those 8 questions then
   came out right, and the last one did once P7 was fully fixed.
+- **Watch out:** don't explain it in the plan's `assumptions`. With more than 2 of
+  those, a plan waits for approval ([`contracts.py:99`](../backend/scripts/data_analysis_agent/runtime/planning/contracts.py#L99)),
+  and approved plans never start (P14). This happened when the fix was tried.
+
+### P31. Dates are read wrong
+
+**Tested** with real Gemini. This one gives wrong answers without any warning. The
+blank numbers of P5 used to hide it.
+
+- **What happens:** on a sheet with dates in 2025, "Show the monthly sales trend"
+  gave months in 2095. Some sales also landed in the wrong month, so February was
+  466.00 instead of 511.50. Dates stored as text, such as `2025-01-05`, become just
+  `2025`. A Month column such as `2025-01` works.
+- **Where:** [`workbook-snapshot.ts:99`](../frontend/my-app/lib/data-analysis/workbook-snapshot.ts#L99),
+  [`workbook_context.py:485`](../backend/scripts/data_analysis_agent/runtime/services/workbook_context.py#L485)
+  and, for text, [`inference.py:212`](../backend/scripts/data_analysis_agent/analysis/services/profiling/inference.py#L212)
+- **Why:** a spreadsheet stores a date as the number of days since 1900. The page
+  sends that number, and when the plan turns it into a date, the engine counts from
+  1970. For text, the rule that looks for a year runs before the one that looks for
+  a full date.
+- **Fix:** turn date cells into real dates when the sheet arrives. The page already
+  marks which cells are dates. For text, look for a full date first.
+
+### P32. One odd cell stops the whole sheet
+
+**Tested** with a scripted AI.
+
+- **What happens:** in a sheet of 40 rows, one `pending` or `#DIV/0!` in a number
+  column stopped a question that didn't even use that column. The message,
+  "Deterministic normalization validation failed", doesn't say where to look. A
+  column of 20-digit IDs also stops the question, but there the message names the
+  column.
+- **Also:** some values change without a warning. "Maybe" in a Yes/No column counts
+  as No if the sheet needs cleaning, and codes such as `02104` lose the zero.
+- **Where:** [`runner.py:501`](../backend/scripts/data_analysis_agent/analysis/services/preparation/runner.py#L501),
+  [`transform.py:368`](../backend/scripts/data_analysis_agent/analysis/services/preparation/transform.py#L368)
+  and [`inference.py:250`](../backend/scripts/data_analysis_agent/analysis/services/profiling/inference.py#L250)
+- **Fix:** only stop when the question needs that column, and say which cell is the
+  problem. Keep long IDs and codes with a leading zero as text, and leave "Maybe"
+  blank.
 
 ### P9. Identical rows are deleted
 
@@ -330,7 +374,7 @@ AI.
 
 - **What happens:** a second question that needs the same calculation says
   "Complete · Reused", but no result appears.
-- **Where:** `get_for_run` in [`executions.py:203`](../backend/scripts/data_analysis_agent/runtime/repositories/executions.py#L203)
+- **Where:** `get_for_run` in [`executions.py:205`](../backend/scripts/data_analysis_agent/runtime/repositories/executions.py#L205)
 - **Why:** the saved result belongs to the first run, and the page asks for it
   with the second run's ID.
 - **Fix:** link the new run to the reused result.
@@ -341,7 +385,7 @@ AI.
 
 - **What happens:** once a calculation has failed, asking the same thing about
   the same data always ends in a general error.
-- **Where:** `start` in [`executions.py:227`](../backend/scripts/data_analysis_agent/runtime/repositories/executions.py#L227)
+- **Where:** `start` in [`executions.py:230`](../backend/scripts/data_analysis_agent/runtime/repositories/executions.py#L230)
 - **Why:** the status goes back to "running" but the old `finished_at` stays, and
   the record isn't allowed to have both.
 - **Fix:** clear `finished_at`, `failure_code` and `failure_message` when a
@@ -402,12 +446,18 @@ answer or a clear message.
 
 **Read.** Nothing in the code writes a sentence such as "South has the highest
 sales: 140". Build it from the finished result, so its numbers always match the
-table. Then turn `compose_response` back on (P6).
+table. Then turn `compose_response` back on:
+
+1. Let the engine run it ([`contracts.py:32`](../backend/scripts/data_analysis_agent/runtime/execution/contracts.py#L32)).
+2. Offer it again ([`capabilities.py:15`](../backend/scripts/data_analysis_agent/runtime/models/capabilities.py#L15)).
+3. In [`planner.py`](../backend/scripts/data_analysis_agent/runtime/planning/planner.py#L120), take
+   `ComposeResponseStep` off the hidden steps and "written answers" off the list of
+   things the agent can't do.
 
 ### P22. Charts
 
 **Read.** The plan format for charts exists ([`plans.py:737`](../backend/scripts/data_analysis_agent/runtime/models/plans.py#L737))
-but is switched off ([`capabilities.py:39`](../backend/scripts/data_analysis_agent/runtime/models/capabilities.py#L39)),
+but is switched off ([`capabilities.py:42`](../backend/scripts/data_analysis_agent/runtime/models/capabilities.py#L42)),
 and the frontend has no chart library.
 
 Draw each chart from the finished result table, so no new calculation is needed.
@@ -513,17 +563,20 @@ differently. Pin the versions that work.
 
 ---
 
-## Why the tests pass anyway
+## Why the tests passed anyway
 
-The backend tests replace exactly the parts that break:
+The backend tests replaced exactly the parts that broke:
 
-| Problem | What the tests use instead |
+| Problem | What the tests used instead |
 | --- | --- |
 | P1 | No real AI calls, so a retired model went unnoticed. The free check in P1 now covers this. |
-| P2 | A stand-in planner. `get_planning_llm` is never called. |
-| P3 | An in-memory store. The one MongoDB lookup test reads an empty result. |
-| P4 | A plan that only filters rows, so nothing is sorted. |
+| P2 | A stand-in planner. `get_planning_llm` was never called. |
+| P3 | An in-memory store. The one MongoDB lookup test read an empty result. |
+| P4 | A plan that only filters rows, so nothing was sorted. |
 | P5 | Real numbers, not the text that the cleaning step writes. |
+| P6 | Nothing compared the steps offered to the AI with the steps that can run. |
+
+The tests for P2 to P6 use the real parts instead.
 
 ---
 
@@ -572,5 +625,9 @@ numbers matched a separate calculation.
   made-up sales data was sent.
 - **After fixing P1:** PDF chat, a quiz and summaries, asked through the backend
   with real Gemini. See [P1](#p1-the-main-gemini-model-is-gone).
+- **After fixing P2 to P6:** 20 questions through the backend and one in the real
+  page, with real Gemini. See [the results](#tests-and-results-for-p2-to-p6).
+  Together with a short trial of the P8 fix, that took 86 small AI calls and cost
+  about $0.19.
 - **Not checked:** the real database and file storage, signed-in use, and a full
   PDF question in the agent.

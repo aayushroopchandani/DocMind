@@ -6,6 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from scripts.data_analysis_agent.analysis.models.preparation import (
     NormalizationResult,
+    NormalizedColumn,
     NormalizedDataType,
     NormalizedDatasetReference,
 )
@@ -273,16 +274,7 @@ class PlanningContextBuilder:
                     "normalized dataset references an unavailable source version"
                 )
             provenance.append(_provenance(handle))
-        columns = tuple(
-            PlanColumn(
-                key=column.key,
-                label=column.label,
-                data_type=_plan_data_type(column.data_type, column.unit),
-                unit=column.unit,
-                nullable=True,
-            )
-            for column in normalized.columns
-        )
+        columns = tuple(_plan_column(column) for column in normalized.columns)
         return PlanInputDataset(
             alias=alias,
             dataset_id=normalized.normalized_dataset_id,
@@ -404,6 +396,23 @@ def _privacy_summary(
     )
 
 
+def _plan_column(column: NormalizedColumn) -> PlanColumn:
+    # A unit says what a number means. It never turns text into a number: a
+    # "Discount" column with "10%", "BOGO" and "free" is still text.
+    is_number = column.data_type in {
+        NormalizedDataType.INTEGER,
+        NormalizedDataType.DECIMAL,
+    }
+    unit = column.unit if is_number else None
+    return PlanColumn(
+        key=column.key,
+        label=column.label,
+        data_type=_plan_data_type(column.data_type, unit),
+        unit=unit,
+        nullable=True,
+    )
+
+
 def _plan_data_type(
     data_type: NormalizedDataType,
     unit: str | None,
@@ -425,7 +434,10 @@ def _plan_data_type(
         NormalizedDataType.BOOLEAN: PlanDataType.BOOLEAN,
         NormalizedDataType.DATE: PlanDataType.DATE,
         NormalizedDataType.PERIOD: PlanDataType.PERIOD,
-        NormalizedDataType.UNKNOWN: PlanDataType.UNKNOWN,
+        # An empty column, or one that mixes types. The engine can't load a
+        # column without a type, and that stopped questions about every other
+        # column too, so it travels as text.
+        NormalizedDataType.UNKNOWN: PlanDataType.STRING,
     }[data_type]
 
 

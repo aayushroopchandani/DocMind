@@ -102,6 +102,18 @@ def _matches(document: dict[str, Any], query: dict[str, Any]) -> bool:
     return True
 
 
+def _returned(
+    document: dict[str, Any],
+    projection: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """Like MongoDB, include the record's `_id` unless the caller leaves it out."""
+
+    output = deepcopy(document)
+    if projection is not None and projection.get("_id") == 0:
+        output.pop("_id", None)
+    return output
+
+
 class _Cursor:
     def __init__(self, documents: list[dict[str, Any]]) -> None:
         self._documents = [deepcopy(item) for item in documents]
@@ -228,21 +240,22 @@ class _Collection:
         if self.fail_next_insert:
             self.fail_next_insert = False
             raise OperationFailure("simulated insert failure")
-        candidate = deepcopy(document)
+        candidate = {"_id": str(uuid4()), **deepcopy(document)}
         self._check_unique(candidate)
         self.documents.append(candidate)
-        return SimpleNamespace(inserted_id=str(uuid4()))
+        return SimpleNamespace(inserted_id=candidate["_id"])
 
     async def find_one(
         self,
         query: dict[str, Any],
-        *_args: Any,
+        projection: dict[str, Any] | None = None,
+        *,
         session: Any = None,
         **kwargs: Any,
     ) -> dict[str, Any] | None:
         self.sessions.append(session)
         matches = [
-            deepcopy(document)
+            _returned(document, projection)
             for document in self.documents
             if _matches(document, query)
         ]
@@ -256,12 +269,12 @@ class _Collection:
     def find(
         self,
         query: dict[str, Any],
-        *_args: Any,
+        projection: dict[str, Any] | None = None,
         **_kwargs: Any,
     ) -> _Cursor:
         return _Cursor(
             [
-                document
+                _returned(document, projection)
                 for document in self.documents
                 if _matches(document, query)
             ]
@@ -272,6 +285,7 @@ class _Collection:
         query: dict[str, Any],
         update: dict[str, Any],
         *,
+        projection: dict[str, Any] | None = None,
         session: Any = None,
         **_kwargs: Any,
     ) -> dict[str, Any] | None:
@@ -282,7 +296,7 @@ class _Collection:
             updated = deepcopy(document)
             updated.update(deepcopy(update.get("$set", {})))
             self.documents[index] = updated
-            return deepcopy(updated)
+            return _returned(updated, projection)
         return None
 
     async def update_many(

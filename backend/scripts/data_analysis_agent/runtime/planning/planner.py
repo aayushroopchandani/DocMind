@@ -26,10 +26,10 @@ strict, typed plan proposal, never executable code or prose. Use only the suppli
 dataset aliases and stable column keys. Do not invent row counts that are unknown
 until execution. Keep simple filters, sorting, selection, renaming, missing-value
 fills, deduplication, aggregation, joins, pivoting and unpivoting on the native
-executor. This capability profile does not provide Python, charts, images, machine
-learning, statistical tests, or arbitrary formulas. Never propose those operations;
-explain their unavailability only when the requested work cannot be represented by
-the supplied output contract.
+executor. This capability profile does not provide Python, charts, images, written
+answers, machine learning, statistical tests, or arbitrary formulas. Never propose
+those operations; explain their unavailability only when the requested work cannot be
+represented by the supplied output contract.
 
 Plan Schema 2.0 has no free-form executable expressions. Build filter predicates and
 derived columns only from the closed expression AST in the output contract. Use
@@ -56,12 +56,12 @@ because its result size is not known before execution, and rows_scanned must be 
 least the known input row count. Copy existing source column keys exactly. Every new
 column key, step ID, and alias must be a snake_case identifier containing only ASCII
 letters, digits, and underscores; keep human-readable text in labels and titles.
-Tabular steps must declare the exact non-empty output schema. Visualization and
-compose-response steps produce artifacts, so their expected_schema should be empty.
+Tabular steps must declare the exact non-empty output schema. Visualization steps
+produce artifacts, so their expected_schema should be empty.
 Use the dedicated confusion_matrix chart type for classification evaluation; it is a
 Python visualization, not a generic heatmap.
-Use the fewest steps needed for the request. Do not add redundant filters, pivots,
-renames, or response steps when one typed operation already expresses the intent.
+Use the fewest steps needed for the request. Do not add redundant filters, pivots, or
+renames when one typed operation already expresses the intent.
 Use generate_dataset only when the user explicitly requests synthetic, random, mock,
 or manually specified new rows. Supply a complete typed generation specification,
 an exact positive row_count, a non-negative seed, one bounded rule per expected
@@ -118,7 +118,12 @@ _EXPRESSION_DEFINITIONS = (
     "NullCheckExpression",
 )
 _UNAVAILABLE_STEP_DEFINITIONS = frozenset(
-    {"StatisticalTestStep", "TrainModelStep", "VisualizationStep"}
+    {
+        "ComposeResponseStep",
+        "StatisticalTestStep",
+        "TrainModelStep",
+        "VisualizationStep",
+    }
 )
 
 
@@ -174,6 +179,23 @@ def planning_model_name() -> str:
     )
 
 
+class JsonPlanner:
+    """Ask the model for plain JSON; `PlanProposal` checks the reply later.
+
+    LangChain's `with_structured_output` is avoided on purpose. Before it sends
+    anything, it unfolds the whole plan schema into a tree. Plan expressions
+    contain each other, so that tree has trillions of parts, and the backend
+    froze without ever contacting the model.
+    """
+
+    def __init__(self, llm: ChatOpenAI) -> None:
+        self._llm = llm.bind(response_format={"type": "json_object"})
+
+    async def ainvoke(self, input: Any, **kwargs: Any) -> dict[str, Any]:
+        raw = await self._llm.ainvoke(input, **kwargs)
+        return {"raw": raw, "parsed": None, "parsing_error": None}
+
+
 @lru_cache(maxsize=1)
 def get_planning_llm() -> AsyncPlanGenerator:
     llm = ChatOpenAI(
@@ -188,15 +210,11 @@ def get_planning_llm() -> AsyncPlanGenerator:
         max_tokens=int(os.getenv("DATA_ANALYSIS_PLANNER_MAX_TOKENS", "8000")),
         timeout=float(os.getenv("DATA_ANALYSIS_PLANNER_TIMEOUT", "60")),
     )
-    return llm.with_structured_output(
-        PlanProposal,
-        # Gemini rejects the complete discriminated-union schema as having too
-        # many constrained states. JSON mode remains provider-enforced JSON;
-        # the compact contract is sent in-band and Pydantic remains the strict
-        # authority after generation.
-        method="json_mode",
-        include_raw=True,
-    )
+    # Gemini rejects the complete discriminated-union schema as having too many
+    # constrained states. JSON mode remains provider-enforced JSON; the compact
+    # contract is sent in-band and Pydantic remains the strict authority after
+    # generation.
+    return JsonPlanner(llm)
 
 
 class TypedAnalysisPlanner:

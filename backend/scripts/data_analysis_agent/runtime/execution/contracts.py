@@ -26,7 +26,8 @@ NATIVE_RECIPE_VERSION = "1.0"
 # One declared operation is absent on purpose:
 #   * `compose_response` produces prose, not a table. The result contract here
 #     is tabular — columns, row count, content hash — so composing a response
-#     belongs with Phase 9.9's result and preview artifacts.
+#     belongs with Phase 9.9's result and preview artifacts. The planner isn't
+#     offered it either (`NATIVE_SPREADSHEET_OPERATIONS`).
 # Admission reports it honestly as `operation_not_executable`.
 NATIVE_SUPPORTED_OPERATIONS: frozenset[str] = frozenset(
     {

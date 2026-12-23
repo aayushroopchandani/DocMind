@@ -66,7 +66,6 @@ def execute_recipe(recipe: NativeRecipe, *, output_path: Path) -> NativeExecutio
         columns = _result_columns(recipe)
         assert_frame_matches(result, columns)
         _enforce_limits(recipe, result)
-        content_hash = result_content_hash(result, columns)
         result.write_ipc(output_path, compression="zstd")
         size = output_path.stat().st_size
         if size > recipe.limits.max_output_bytes:
@@ -74,6 +73,10 @@ def execute_recipe(recipe: NativeRecipe, *, output_path: Path) -> NativeExecutio
                 ExecutionFailureCode.OUTPUT_TOO_LARGE,
                 f"native output is {size} bytes, above the configured limit",
             )
+        # Hash the saved file, read back exactly as the publisher reads it. The
+        # frame in memory can hold notes that the file drops, such as "this
+        # column is sorted", and those notes change the hashed bytes.
+        content_hash = result_content_hash(pl.read_ipc(output_path), columns)
         return NativeExecutionResult(
             succeeded=True,
             engine_version=engine_version(),

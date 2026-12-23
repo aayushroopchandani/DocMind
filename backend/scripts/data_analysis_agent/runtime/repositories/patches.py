@@ -175,6 +175,7 @@ class MongoPatchProposalRepository:
                     "patch_id": proposal.patch_id,
                     "revision": proposal.revision,
                 },
+                {"_id": 0},
                 session=session,
             )
             if existing is not None:
@@ -231,7 +232,7 @@ class MongoPatchProposalRepository:
         try:
             documents = await (
                 self._db()[self.collection_name]
-                .find(query)
+                .find(query, {"_id": 0})
                 .sort([("revision", -1)])
                 .limit(1)
                 .to_list(length=1)
@@ -249,7 +250,7 @@ class MongoPatchProposalRepository:
         try:
             documents = await (
                 self._db()[self.collection_name]
-                .find({"user_id": user_id, "run_id": run_id})
+                .find({"user_id": user_id, "run_id": run_id}, {"_id": 0})
                 .sort([("created_at", -1), ("revision", -1)])
                 .limit(1)
                 .to_list(length=1)
@@ -302,6 +303,7 @@ class MongoPatchProposalRepository:
                     },
                     "$inc": {"version": 1},
                 },
+                projection={"_id": 0},
                 return_document=ReturnDocument.AFTER,
             )
         except PyMongoError as error:
@@ -340,6 +342,7 @@ class MongoPatchProposalRepository:
                     },
                     "$inc": {"version": 1},
                 },
+                projection={"_id": 0},
                 return_document=ReturnDocument.AFTER,
             )
         except PyMongoError as error:
@@ -376,6 +379,7 @@ class MongoPatchProposalRepository:
                     "$set": {"status": status.value, "updated_at": utc_now()},
                     "$inc": {"version": 1},
                 },
+                projection={"_id": 0},
                 return_document=ReturnDocument.AFTER,
             )
         except PyMongoError as error:

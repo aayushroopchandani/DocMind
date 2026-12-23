@@ -9,7 +9,10 @@ one run and its replay.
 
 from __future__ import annotations
 
+import math
+import re
 from datetime import date, datetime
+from decimal import Decimal
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -17,6 +20,21 @@ import polars as pl
 
 from ...models.plans import PlanColumn, PlanDataType
 from .schema import frame_schema
+
+
+# Cleaning stores every number as exact decimal text, such as "-1200.5".
+_NUMBER_TEXT_RE = re.compile(r"-?\d+(?:\.\d+)?")
+_INT64_LIMIT = 2**63
+# The words that make the profiler call a column yes/no. A sheet that needs no
+# cleaning still holds the words themselves.
+_BOOLEAN_WORDS = {
+    "true": True,
+    "yes": True,
+    "y": True,
+    "false": False,
+    "no": False,
+    "n": False,
+}
 
 
 class StagingError(ValueError):
@@ -65,24 +83,15 @@ def _coerce(value: Any, column: PlanColumn) -> Any:
     if column.data_type == PlanDataType.DATE:
         return _as_date(value)
     if column.data_type == PlanDataType.BOOLEAN:
-        return value if isinstance(value, bool) else None
-    if column.data_type == PlanDataType.INTEGER:
-        if isinstance(value, bool):
-            return None
-        if isinstance(value, int):
-            return value
-        if isinstance(value, float) and value.is_integer():
-            return int(value)
-        return None
+        return _as_boolean(value)
     if column.data_type in _NUMERIC:
-        if isinstance(value, bool):
-            return None
-        return float(value) if isinstance(value, (int, float)) else None
+        return _as_number(value, column)
     return value if isinstance(value, str) else str(value)
 
 
 _NUMERIC = frozenset(
     {
+        PlanDataType.INTEGER,
         PlanDataType.NUMBER,
         PlanDataType.DECIMAL,
         PlanDataType.CURRENCY,
@@ -94,6 +103,38 @@ _NUMERIC = frozenset(
 def _empty(column: PlanColumn) -> Any:
     # An empty string is a real value for text columns and missing for others.
     return "" if column.data_type in {PlanDataType.STRING, PlanDataType.PERIOD} else None
+
+
+def _as_number(value: Any, column: PlanColumn) -> int | float:
+    """Read one number, or stop.
+
+    A value that can't be read is never left blank. The calculation would still
+    finish, and its totals would be wrong without anyone noticing.
+    """
+
+    whole = column.data_type == PlanDataType.INTEGER
+    try:
+        if isinstance(value, str) and _NUMBER_TEXT_RE.fullmatch(value):
+            value = Decimal(value)
+        if isinstance(value, bool) or not isinstance(value, (int, float, Decimal)):
+            raise ValueError
+        number = int(value) if whole else float(value)
+        if whole and (number != value or not -_INT64_LIMIT <= number < _INT64_LIMIT):
+            raise ValueError
+        if not whole and not math.isfinite(number):
+            raise ValueError
+    except (ValueError, OverflowError):
+        raise StagingError(
+            f"The column '{column.label}' has a value that can't be read as a "
+            f"{'whole number' if whole else 'number'}."
+        ) from None
+    return number
+
+
+def _as_boolean(value: Any) -> bool | None:
+    if isinstance(value, str):
+        return _BOOLEAN_WORDS.get(value.strip().casefold())
+    return value if isinstance(value, bool) else None
 
 
 def _as_date(value: Any) -> date | None:

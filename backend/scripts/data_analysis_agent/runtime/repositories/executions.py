@@ -176,7 +176,8 @@ class MongoExecutionRepository:
     ) -> AnalysisExecution | None:
         try:
             document = await self._db()[self.collection_name].find_one(
-                {"user_id": user_id, "execution_key": execution_key}
+                {"user_id": user_id, "execution_key": execution_key},
+                {"_id": 0},
             )
         except PyMongoError as error:
             raise ExecutionRepositoryError(
@@ -192,7 +193,8 @@ class MongoExecutionRepository:
     ) -> AnalysisExecution | None:
         try:
             document = await self._db()[self.collection_name].find_one(
-                {"user_id": user_id, "execution_id": execution_id}
+                {"user_id": user_id, "execution_id": execution_id},
+                {"_id": 0},
             )
         except PyMongoError as error:
             raise ExecutionRepositoryError(
@@ -216,6 +218,7 @@ class MongoExecutionRepository:
         try:
             document = await self._db()[self.collection_name].find_one(
                 {"user_id": user_id, "run_id": run_id},
+                {"_id": 0},
                 sort=[("created_at", DESCENDING)],
             )
         except PyMongoError as error:
@@ -343,6 +346,7 @@ class MongoExecutionRepository:
                     "fencing_token": {"$lte": execution.fencing_token},
                 },
                 {"$set": payload},
+                projection={"_id": 0},
                 return_document=ReturnDocument.AFTER,
             )
         except PyMongoError as error:

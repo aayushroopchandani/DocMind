@@ -36,7 +36,7 @@ PLAN_VERSION = "2.0"
 LEGACY_PLAN_VERSION = "1.0"
 # 2.1.0 documents the strict semantic-literal rules enforced by
 # planning/type_system.py (currency and percentage never match a plain number).
-PLANNER_PROMPT_VERSION = "2.1.0"
+PLANNER_PROMPT_VERSION = "2.2.0"
 # 2.1.0 unifies the literal/compatibility rules onto planning/type_system.py and
 # adds the Phase 9.1.3 selective early-approval reasons.
 PLAN_VALIDATOR_VERSION = "2.1.0"

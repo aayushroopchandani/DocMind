@@ -147,6 +147,7 @@ class MongoSpatialReservationRepository:
                     "patch_id": reservation.patch_id,
                     "status": ReservationStatus.ACTIVE.value,
                 },
+                {"_id": 0},
                 session=session,
             ).to_list(length=16)
             for document in existing:
@@ -192,6 +193,7 @@ class MongoSpatialReservationRepository:
                     "patch_id": {"$ne": reservation.patch_id},
                     **_intersection_filter(reservation),
                 },
+                {"_id": 0},
                 session=session,
             ).to_list(length=16)
             if conflicts:
@@ -239,7 +241,8 @@ class MongoSpatialReservationRepository:
             query["run_id"] = {"$ne": exclude_run_id}
         try:
             documents = await self._db()[self.collection_name].find(
-                query
+                query,
+                {"_id": 0},
             ).to_list(length=limit)
         except PyMongoError as error:
             raise SpatialReservationError(
@@ -276,6 +279,7 @@ class MongoSpatialReservationRepository:
                     },
                     "$inc": {"version": 1},
                 },
+                projection={"_id": 0},
                 return_document=ReturnDocument.AFTER,
             )
         except PyMongoError as error:

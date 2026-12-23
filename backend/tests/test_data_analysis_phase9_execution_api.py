@@ -268,13 +268,17 @@ class PreviewContractTests(unittest.TestCase):
 
 
 class _FakeExecutionCollection:
+    """Like MongoDB, returns the record's `_id` unless it is left out."""
+
     def __init__(self, document: dict | None) -> None:
         self.document = document
         self.queries: list[tuple[dict, object]] = []
 
-    async def find_one(self, query, sort=None):
+    async def find_one(self, query, projection=None, sort=None):
         self.queries.append((query, sort))
-        return self.document
+        if self.document is None or (projection or {}).get("_id") == 0:
+            return self.document
+        return {"_id": "mongodb-id", **self.document}
 
 
 class _FakeExecutionDatabase:
@@ -335,15 +339,18 @@ class ExecutionLookupTests(unittest.IsolatedAsyncioTestCase):
     async def test_mongo_lookup_is_tenant_filtered_and_newest_first(self) -> None:
         """Pins the query to the index that backs it."""
 
-        collection = _FakeExecutionCollection(None)
+        run_id = str(uuid4())
+        stored = _execution(run_id=run_id)
+        collection = _FakeExecutionCollection(stored.model_dump(mode="python"))
         repository = MongoExecutionRepository(
             _FakeExecutionDatabase(collection)
         )
 
-        await repository.get_for_run(user_id="user-1", run_id="run-1")
+        found = await repository.get_for_run(user_id="user-1", run_id=run_id)
 
+        self.assertEqual(found, stored)
         query, sort = collection.queries[0]
-        self.assertEqual(query, {"user_id": "user-1", "run_id": "run-1"})
+        self.assertEqual(query, {"user_id": "user-1", "run_id": run_id})
         self.assertEqual(sort, [("created_at", DESCENDING)])
 
 
