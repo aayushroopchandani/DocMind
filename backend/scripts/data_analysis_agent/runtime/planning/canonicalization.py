@@ -1,5 +1,13 @@
 from __future__ import annotations
 
+from scripts.data_analysis_agent.analysis.models.profile import ProfiledDataType
+from scripts.data_analysis_agent.analysis.services.profiling.inference import (
+    observe_value,
+)
+from scripts.data_analysis_agent.analysis.services.profiling.statistics import (
+    fits_type,
+)
+
 from ..models.plans import (
     AggregateStep,
     ComposeResponseStep,
@@ -28,14 +36,21 @@ from ..models.plans import (
     step_input_aliases,
 )
 from ..models.expressions import (
+    BooleanExpression,
     CastExpression,
+    ColumnExpression,
+    CompareExpression,
     DatePartExpression,
     DateTruncExpression,
     Expression,
     ExpressionDataType,
+    LiteralExpression,
+    NullCheckExpression,
+    SetExpression,
     map_expression_columns,
 )
 from .context import PlanningContext
+from .type_system import NUMERIC_TYPES
 
 
 _SCHEMA_PRESERVING_STEPS = (
@@ -44,6 +59,11 @@ _SCHEMA_PRESERVING_STEPS = (
     FillMissingStep,
     DeduplicateStep,
 )
+_KINDS = {
+    **dict.fromkeys(NUMERIC_TYPES, ProfiledDataType.NUMBER),
+    PlanDataType.DATE: ProfiledDataType.DATE,
+    PlanDataType.BOOLEAN: ProfiledDataType.BOOLEAN,
+}
 
 
 def canonicalize_proposal(
@@ -163,9 +183,12 @@ def _canonical_column_references(
         schema = schemas.get(step.input_alias, ())
         return step.model_copy(
             update={
-                "predicate": map_expression_columns(
-                    step.predicate,
-                    lambda key: _resolve_column_key(key, schema),
+                "predicate": _without_words(
+                    map_expression_columns(
+                        step.predicate,
+                        lambda key: _resolve_column_key(key, schema),
+                    ),
+                    {column.key: column.data_type for column in schema},
                 )
             }
         )
@@ -519,6 +542,45 @@ def _as_label(expression: Expression, data_type: PlanDataType) -> Expression:
             target_type=ExpressionDataType(data_type.value),
         )
     return expression
+
+
+def _without_words(
+    predicate: Expression,
+    types: dict[str, PlanDataType],
+) -> Expression:
+    """Turn 'sales are not "pending"' into 'sales are not empty', if they are numbers.
+
+    Such a word counts as an empty cell in a column of numbers. So this keeps the rows
+    that the plan means, and the plan can add them up.
+    """
+
+    if isinstance(predicate, BooleanExpression):
+        return predicate.model_copy(
+            update={
+                "operands": tuple(
+                    _without_words(item, types) for item in predicate.operands
+                )
+            }
+        )
+    if isinstance(predicate, CompareExpression) and predicate.operator == "not_equal":
+        column, values = predicate.left, (predicate.right,)
+    elif isinstance(predicate, SetExpression) and predicate.operator == "not_in":
+        column, values = predicate.expression, predicate.values
+    else:
+        return predicate
+    if not isinstance(column, ColumnExpression):
+        return predicate
+    kind = _KINDS.get(types.get(column.column_key))
+    if kind is None or not all(_is_word_among(kind, value) for value in values):
+        return predicate
+    return NullCheckExpression(operator="is_not_null", expression=column)
+
+
+def _is_word_among(kind: ProfiledDataType, value: Expression) -> bool:
+    if not isinstance(value, LiteralExpression) or not isinstance(value.value, str):
+        return False
+    observation = observe_value(value.value, label="")
+    return observation is None or not fits_type(observation, kind)
 
 
 def _explain_weekday(column: PlanColumn, expression: Expression) -> PlanColumn:

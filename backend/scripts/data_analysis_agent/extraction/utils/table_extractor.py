@@ -22,6 +22,8 @@ _SPACE_RE = re.compile(r"\s+")
 _YEAR_RE = re.compile(r"(?<!\d)(?:19|20)\d{2}(?!\d)")
 _DATE_RE = re.compile(r"^\d{4}[-/]\d{1,2}(?:[-/]\d{1,2})?$")
 _NUMBER_RE = re.compile(r"^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$")
+# As a number, the zip code 02104 loses its zero, and a long ID its last digits.
+_CODE_RE = re.compile(r"0\d+|\d{16,}")
 _PERIOD_RE = re.compile(
     r"^(?:(?:19|20)\d{2}|q[1-4](?:\s+(?:19|20)\d{2})?|"
     r"jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|"
@@ -390,6 +392,8 @@ def _parse_scalar(value: str) -> Any:
         return True
     if lowered in {"false", "no"}:
         return False
+    if _CODE_RE.fullmatch(text):
+        return text
 
     numeric = re.sub(r"^(?:USD|INR|EUR|GBP)\s*", "", text, flags=re.I)
     numeric = numeric.replace(",", "").replace("₹", "").replace("$", "")

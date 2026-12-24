@@ -87,6 +87,16 @@ def privacy_scope(mode: AnalysisPrivacyMode) -> Iterator[None]:
         _CURRENT_PRIVACY_MODE.reset(token)
 
 
+def may_be_private(value: object) -> bool:
+    """Tell if a value in a result has to be checked before it is shown.
+
+    Numbers don't, and neither does an ID such as 00123, which is only stored as text
+    to keep its zeros.
+    """
+
+    return isinstance(value, str) and not value.isdigit()
+
+
 class PrivacyGateway:
     """The only path from representative dataset values to LLM metadata.
 

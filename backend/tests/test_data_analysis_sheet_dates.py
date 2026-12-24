@@ -147,7 +147,8 @@ class DateCellTests(unittest.TestCase):
                 Cell("#VALUE!", "yyyy-mm-dd", "=A10"),
                 Cell(0, "yyyy-mm-dd", "=A11"),
             ),
-            ["2025-01-05", None, None],
+            # A cell with 0 in it looks empty. The user can still see an error.
+            ["2025-01-05", "#VALUE!", None],
         )
 
 
@@ -209,11 +210,24 @@ class WrittenDateTests(unittest.TestCase):
         self.assertEqual(table.rows[0]["c_0001"], "2025-02-01")
         self.assertIsNone(table.locator.unclear_date)
 
+    def test_a_word_among_the_dates(self) -> None:
+        """P32: the word stays, and it doesn't keep the others from being dates."""
+
+        for cells in (
+            ("1/5/2025", "TBD", "1/17/2025"),
+            (_day(2025, 1, 5), "TBD", _day(2025, 1, 17)),
+        ):
+            table = _column(*cells)
+
+            self.assertEqual(
+                [row["c_0001"] for row in table.rows],
+                ["2025-01-05", "TBD", "2025-01-17"],
+            )
+
     def test_columns_that_stay_as_they_are(self) -> None:
         for name, cells in {
             "no order fits both": ("13/01/2025", "01/13/2025"),
-            # One odd cell can stop the whole sheet, which is P32.
-            "a word in between": ("1/5/2025", "TBD", "1/17/2025"),
+            "mostly words": ("1/5/2025", "TBD", "later"),
             "no real days": ("31/02/2025", "45/13/2025"),
             "versions": ("1.2.24", "1.3.24"),
             "text with dates": ("Paid on 1/5/2025", "Call back"),

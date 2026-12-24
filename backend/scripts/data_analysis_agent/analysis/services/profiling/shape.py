@@ -36,6 +36,8 @@ class RowFeatures:
     repeated_header_count: int
     total_or_subtotal_count: int
     footnote_like_count: int
+    # Repeated headers and footnotes, which aren't part of the data.
+    layout_rows: frozenset[int] = frozenset()
 
 
 def _row_digest(row: dict[str, Any]) -> bytes:
@@ -133,8 +135,9 @@ def analyze_rows(table: TabularDataset) -> RowFeatures:
     repeated_headers = 0
     total_rows = 0
     footnote_rows = 0
+    layout_rows: set[int] = set()
     data_rows: list[dict[str, Any]] = []
-    for row in table.rows:
+    for index, row in enumerate(table.rows):
         labels = _row_labels(row, table.columns)
         is_header = is_repeated_header_row(row, table)
         is_footnote = is_footnote_row(row, table)
@@ -144,7 +147,9 @@ def analyze_rows(table: TabularDataset) -> RowFeatures:
             total_rows += 1
         if is_footnote:
             footnote_rows += 1
-        if not (is_header or is_footnote or is_blank_row(row, table)):
+        if is_header or is_footnote:
+            layout_rows.add(index)
+        elif not is_blank_row(row, table):
             data_rows.append(row)
     return RowFeatures(
         duplicate_count=_duplicate_count(
@@ -153,6 +158,7 @@ def analyze_rows(table: TabularDataset) -> RowFeatures:
         repeated_header_count=repeated_headers,
         total_or_subtotal_count=total_rows,
         footnote_like_count=footnote_rows,
+        layout_rows=frozenset(layout_rows),
     )
 
 

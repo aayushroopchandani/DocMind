@@ -23,7 +23,7 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 from ....runtime.models.plans import PlanColumn
 from ....runtime.models.privacy import AnalysisPrivacyMode
-from ....runtime.privacy import PrivacyGateway
+from ....runtime.privacy import PrivacyGateway, may_be_private
 from ...formulas.safety import neutralize_text
 
 
@@ -94,9 +94,7 @@ def build_preview(
             column_key=column.key,
             label=column.label,
             semantic_role="unknown",
-            values=tuple(
-                str(value) for value in values if isinstance(value, str)
-            ),
+            values=tuple(filter(may_be_private, values)),
             mode=privacy_mode,
         )
         if decision.redacted_count:

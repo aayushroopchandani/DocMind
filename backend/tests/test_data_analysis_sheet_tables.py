@@ -313,6 +313,38 @@ class EmptyRowTests(unittest.TestCase):
                     [row for row in sheet[1:] if any(row)],
                 )
 
+    def test_an_odd_cell_below_an_empty_row(self) -> None:
+        """P32: one "pending" there, and the sales below the empty row didn't count."""
+
+        days = (("Date", "Sales"), ("2025-01-05", 100), ("2025-01-06", 50))
+        for name, above, below in (
+            ("a word", _SALES, (("North", 130), ("South", "pending"), ("East", 45))),
+            ("an error", _SALES, (("North", 130), ("South", "#DIV/0!"))),
+            # These two look like names, but the table above has a North already.
+            ("in the first row", _SALES, (("North", "pending"), ("South", 70))),
+            ("among the dates", days[1:], (("2025-01-07", 70), ("TBD", 30))),
+        ):
+            with self.subTest(name):
+                names = days[0] if above == days[1:] else _NAMES
+                (table,) = _read(names, *above, _EMPTY, *below)
+
+                self.assertEqual(_rows(table), [*above, *below])
+
+    def test_an_odd_cell_in_rows_that_might_be_something_else(self) -> None:
+        targets = (("Target", 500), ("Reached", "not yet"))
+        years = ((2024, 5), (2025, 6))
+        for name, names, above, below in (
+            ("targets below regions", _NAMES, _SALES, targets),
+            ("targets below years", ("Year", "Sales"), years, targets),
+            # The names of a new table, or the North with an odd cell.
+            ("one name", _NAMES, _SALES, (("North", "Units"), ("Laptop", 3))),
+        ):
+            with self.subTest(name):
+                table, part = _read(names, *above, _EMPTY, *below)
+
+                self.assertEqual(_rows(table), list(above))
+                self.assertTrue(part.locator.may_belong_above)
+
     def test_two_tables_next_to_each_other(self) -> None:
         sales, units = _read(
             ("Region", "Sales", None, "Product", "Units"),

@@ -29,6 +29,7 @@ from ..models import (
     canonical_snapshot_hash,
     tabular_source_version,
 )
+from ..models.workbook import a1_bounds
 from ..repositories.datasets import DatasetCatalogRepository
 from ..storage.validation import ArtifactValidationProfile
 from .artifacts import (
@@ -532,6 +533,7 @@ def _snapshot_to_tabular(
         total_rows_excluded=len(totals),
         may_belong_above=may_belong_above,
         unclear_date=dates.unclear,
+        row_blocks=_row_blocks(snapshot, included_rows),
     )
     title = (
         f"{context.workbook_name} — {context.worksheet_name} "
@@ -608,7 +610,7 @@ def _sheet_tables(
             ),
             None,
         )
-        if position is not None and part.header_row_index is None:
+        if position is not None:
             above, table, _ = tables[position]
             if table.column_headers and above.column_start == region.column_start:
                 belongs_above = goes_on_below(table, part)
@@ -879,6 +881,23 @@ def _headers(snapshot: WorkbookRangeSnapshot, *, locale: str) -> tuple[str, ...]
             else f"Column {index + 1}"
         )
         for index in range(snapshot.column_count)
+    )
+
+
+def _row_blocks(
+    snapshot: WorkbookRangeSnapshot,
+    rows: tuple[int, ...],
+) -> tuple[tuple[int, int], ...]:
+    """Return where the rows stand in the sheet, such as rows 2 to 41.
+
+    A filter can hide rows all over a sheet. The first 200 blocks are enough then,
+    because they only serve to name a cell in a note.
+    """
+
+    first_row, _, _, _ = a1_bounds(snapshot.range_a1)
+    return tuple(
+        (first_row + start, first_row + end)
+        for start, end in _contiguous_groups(rows)[:200]
     )
 
 

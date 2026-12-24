@@ -2,10 +2,8 @@ from __future__ import annotations
 
 import hashlib
 import json
-import math
 import re
 from dataclasses import dataclass
-from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from scripts.data_analysis_agent.runtime.models.datasets import TabularDataset
@@ -18,7 +16,12 @@ from ...models import (
     TransformationOperation,
     TransformationSummary,
 )
-from ..profiling.inference import is_missing, normalize_text, parse_period
+from ..profiling.inference import (
+    is_missing,
+    normalize_text,
+    parse_period,
+    read_number,
+)
 from ..profiling.rules import TOTAL_RE
 from ..profiling.shape import (
     every_row_counts,
@@ -41,11 +44,6 @@ _PERIOD_TYPES = frozenset(
         ProfiledDataType.MONTH,
         ProfiledDataType.DATE,
     }
-)
-_NUMERIC_DECORATION_RE = re.compile(
-    r"(?:us\$|[$€£₹%]|\b(?:usd|eur|gbp|inr|thousands?|millions?|"
-    r"billions?|crores?|lakhs?|mn|bn|k)\b)",
-    re.IGNORECASE,
 )
 
 
@@ -90,49 +88,8 @@ class TransformOutput:
 
 
 def _canonical_decimal(value: Any) -> str | None:
-    if isinstance(value, bool):
-        return None
-    if isinstance(value, int):
-        return str(value)
-    if isinstance(value, float):
-        if not math.isfinite(value):
-            return None
-        number = Decimal(str(value))
-    elif isinstance(value, Decimal):
-        number = value
-    elif isinstance(value, str):
-        text = normalize_text(value).replace("−", "-")
-        negative = text.startswith("(") and text.endswith(")")
-        if negative:
-            text = text[1:-1].strip()
-        text = _NUMERIC_DECORATION_RE.sub("", text).replace(" ", "")
-        if "," in text and "." in text:
-            decimal_separator = "," if text.rfind(",") > text.rfind(".") else "."
-            grouping_separator = "." if decimal_separator == "," else ","
-            text = text.replace(grouping_separator, "").replace(
-                decimal_separator,
-                ".",
-            )
-        elif "," in text:
-            pieces = text.split(",")
-            if len(pieces) == 2 and len(pieces[1]) in {1, 2}:
-                text = ".".join(pieces)
-            else:
-                text = "".join(pieces)
-        elif text.count(".") > 1:
-            pieces = text.split(".")
-            text = (
-                "".join(pieces)
-                if all(len(piece) == 3 for piece in pieces[1:])
-                else "".join(pieces[:-1]) + "." + pieces[-1]
-            )
-        try:
-            number = Decimal(text)
-        except InvalidOperation:
-            return None
-        if negative:
-            number = -number
-    else:
+    number = read_number(value)
+    if number is None:
         return None
     rendered = format(number, "f")
     if "." in rendered:
@@ -333,13 +290,16 @@ class DeterministicDatasetTransformer:
         )
 
         def normalized_value(key: str, value: Any) -> Any:
-            nonlocal numeric_failures, period_failures
+            nonlocal numeric_failures
             if is_missing(value):
                 operation_counts[
                     TransformationOperation.NORMALIZE_MISSING
                 ] += 1
                 return None
             column_profile = profiles_by_key[key]
+            if column_profile.odd_cells is not None:
+                # The plan decides whether "pending" is an empty cell or a word.
+                return normalize_text(value) if isinstance(value, str) else value
             if (
                 column_profile.inferred_type in _NUMERIC_TYPES
                 or (
@@ -356,7 +316,7 @@ class DeterministicDatasetTransformer:
             if column_profile.inferred_type in _PERIOD_TYPES:
                 parsed_period = parse_period(value, label=column_profile.label)
                 if parsed_period is None:
-                    period_failures += 1
+                    # Months and years are labels, so a word can stand among them.
                     return normalize_text(value)
                 operation_counts[TransformationOperation.PARSE_PERIOD] += 1
                 return parsed_period.label

@@ -17,9 +17,10 @@ from __future__ import annotations
 from typing import Final
 
 
-NATIVE_SEMANTICS_VERSION: Final = "2.1"
+NATIVE_SEMANTICS_VERSION: Final = "2.2"
 """2.0 widened the policy from five operations to the full native set. 2.1 counts the
-days of a date like a spreadsheet, and reads labels such as `2025-02` as dates."""
+days of a date like a spreadsheet, and reads labels such as `2025-02` as dates. 2.2
+sorts numbers in a text column by their value."""
 
 
 # ---------------------------------------------------------------- global scope
@@ -72,6 +73,10 @@ ALLOW_NON_FINITE_FLOATS: Final = False
 SORT_IS_STABLE: Final = True
 NULLS_SORT_LAST_DEFAULT: Final = True
 
+NUMBER_IN_TEXT: Final = r"^-?\d+(?:\.\d+)?$"
+"""Such a value in a text column is sorted by its value and before the words, as in a
+spreadsheet. Text alone would put 10 before 2."""
+
 ROW_ORDER_IS_INPUT_ORDER: Final = True
 """Every operation that has to break a tie — deduplication's keep-first and
 keep-last, group ordering — resolves it by position in the input table. Polars'
@@ -108,8 +113,8 @@ AGGREGATE_FUNCTIONS: Final = (
     "sum",
     "mean",
     "median",
-    "minimum",
-    "maximum",
+    "min",
+    "max",
     "standard_deviation",
 )
 """The closed list. Bounded quantiles are named by 9.5 but are not in the Phase
@@ -136,6 +141,7 @@ def semantics_fingerprint() -> dict[str, object]:
         "allow_non_finite_floats": ALLOW_NON_FINITE_FLOATS,
         "sort_is_stable": SORT_IS_STABLE,
         "nulls_sort_last_default": NULLS_SORT_LAST_DEFAULT,
+        "number_in_text": NUMBER_IN_TEXT,
         "row_order_is_input_order": ROW_ORDER_IS_INPUT_ORDER,
         "join_collision_policy": JOIN_COLLISION_POLICY,
         "maximum_column_key_length": MAXIMUM_COLUMN_KEY_LENGTH,
@@ -160,6 +166,7 @@ __all__ = [
     "MAXIMUM_COLUMN_KEY_LENGTH",
     "NATIVE_SEMANTICS_VERSION",
     "NULLS_SORT_LAST_DEFAULT",
+    "NUMBER_IN_TEXT",
     "PERIOD_AS_DATE",
     "PIVOT_EMPTY_CELL",
     "ROUNDING_MODE",

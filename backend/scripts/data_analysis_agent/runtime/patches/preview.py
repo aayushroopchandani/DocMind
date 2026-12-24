@@ -19,7 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from ..models.plans import PlanColumn
 from ..models.privacy import AnalysisPrivacyMode
-from ..privacy import PrivacyGateway
+from ..privacy import PrivacyGateway, may_be_private
 from .cells import CellState
 
 
@@ -125,7 +125,7 @@ def _redacted_columns(
         values = tuple(
             str(row[index].value)
             for row in body
-            if index < len(row) and isinstance(row[index].value, str)
+            if index < len(row) and may_be_private(row[index].value)
         )
         decision = privacy.sanitize_examples(
             column_key=column.key,

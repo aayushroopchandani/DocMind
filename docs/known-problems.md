@@ -4,14 +4,14 @@ Checked on 23 December 2026 at commit `5ac7153`, first with a scripted AI and
 then with real Gemini models. [remaining.md](../remaining.md) is mostly about
 Edit mode and covers none of these problems.
 
-**In short:** P1 to P20 are fixed, and so are P31, P33 and P34. With real Gemini, the
-agent got all 16 [data questions](#the-20-test-questions) right, six times in a row.
-Sales land in the right month, a Total row or an empty row no longer changes a total, the
-Approve button works, and a question without an answer says why.
+**In short:** P1 to P20 are fixed, and so are P31 to P34. With real Gemini, the agent
+got all 16 [data questions](#the-20-test-questions) right, seven times in a row. Sales
+land in the right month. A Total row, an empty row or a word such as `pending` no longer
+spoils an answer. The Approve button works, and a question without an answer says why.
 
-**Watch out:** one odd cell, such as `pending` in a number column or `TBD` among the
-dates, still stops every question about that sheet
-([P32](#p32-one-odd-cell-stops-the-whole-sheet)).
+**Watch out:** some amounts are still read wrong without a warning, such as "5 million" as
+5 ([P35](#p35-5-million-counts-as-5)) and `1.200` in a European CSV file as 1.2
+([P36](#p36-european-numbers-in-a-csv-file)).
 
 Each problem is marked **Tested** (seen happening) or **Read** (found in the
 code, not run).
@@ -38,7 +38,7 @@ Work from top to bottom. Tick a box when the problem is fixed and has a test.
 - [x] [P31. Dates are read wrong](#p31-dates-are-read-wrong)
 - [x] [P33. A Total row counts twice](#p33-a-total-row-counts-twice)
 - [x] [P34. Rows below an empty row are ignored](#p34-rows-below-an-empty-row-are-ignored)
-- [ ] [P32. One odd cell stops the whole sheet](#p32-one-odd-cell-stops-the-whole-sheet)
+- [x] [P32. One odd cell stops the whole sheet](#p32-one-odd-cell-stops-the-whole-sheet)
 - [x] [P9. Identical rows are deleted](#p9-identical-rows-are-deleted)
 - [x] [P10. One selected cell replaces the whole table](#p10-one-selected-cell-replaces-the-whole-table)
 - [x] [P11. A busy AI service looks like a bad question](#p11-a-busy-ai-service-looks-like-a-bad-question)
@@ -51,6 +51,10 @@ Work from top to bottom. Tick a box when the problem is fixed and has a test.
 - [x] [P18. The suggestion buttons don't work](#p18-the-suggestion-buttons-dont-work)
 - [x] [P19. Failed runs say "Completed"](#p19-failed-runs-say-completed)
 - [x] [P20. The page opens without signing in](#p20-the-page-opens-without-signing-in)
+- [ ] [P35. "5 million" counts as 5](#p35-5-million-counts-as-5)
+- [ ] [P36. European numbers in a CSV file](#p36-european-numbers-in-a-csv-file)
+- [ ] [P37. "Top 3" shows every row](#p37-top-3-shows-every-row)
+- [ ] [P38. Order numbers show as "[redacted]"](#p38-order-numbers-show-as-redacted)
 
 **Step 3: not built yet**
 
@@ -128,7 +132,7 @@ in P11, and one was still running when the test stopped.
 - **Why:** before it contacted the AI, LangChain unfolded the whole plan format.
   The format refers to itself in many places, so that takes about 62 trillion
   steps.
-- **What changed:** `JsonPlanner` in [`planner.py:227`](../backend/scripts/data_analysis_agent/runtime/planning/planner.py#L227)
+- **What changed:** `JsonPlanner` in [`planner.py:233`](../backend/scripts/data_analysis_agent/runtime/planning/planner.py#L233)
   asks the model for JSON directly. `PlanProposal` still checks every reply and
   refuses a bad one.
 
@@ -165,9 +169,10 @@ in P11, and one was still running when the test stopped.
   an empty cell or values like `$1,200`.
 - **Why:** cleaning writes numbers as text, and the next step read that text as
   empty.
-- **What changed:** [`staging.py:108`](../backend/scripts/data_analysis_agent/runtime/execution/native/staging.py#L108)
+- **What changed:** [`staging.py:87`](../backend/scripts/data_analysis_agent/runtime/execution/native/staging.py#L87)
   turns that text back into a number. If it can't, the run stops and names the
-  column instead of leaving a blank.
+  column instead of leaving a blank. Only a cell that the panel names
+  ([P32](#p32-one-odd-cell-stops-the-whole-sheet)) counts as empty.
 - **Fixed as well:** Yes/No columns came back blank, and so did text with a unit in
   it, such as "10%, BOGO, free". An empty column with a header stopped every
   question about the sheet.
@@ -180,7 +185,7 @@ in P11, and one was still running when the test stopped.
 - **Why:** the plan used `compose_response`, a step that nothing can run yet.
 - **What changed:** Gemini is only offered steps that can run. The step is gone
   from [`capabilities.py:15`](../backend/scripts/data_analysis_agent/runtime/models/capabilities.py#L15)
-  and hidden in [`planner.py:159`](../backend/scripts/data_analysis_agent/runtime/planning/planner.py#L159).
+  and hidden in [`planner.py:165`](../backend/scripts/data_analysis_agent/runtime/planning/planner.py#L165).
   [P21](#p21-written-answers) brings it back.
 
 ### Tests and results for P2 to P6
@@ -312,21 +317,36 @@ P7, P8 and P31, which stopped some of these, are fixed now.
 
 ### P32. One odd cell stops the whole sheet
 
-**Tested** with a scripted AI.
+**Fixed** on 24 December 2026.
 
-- **What happens:** in a sheet of 40 rows, one `pending` or `#DIV/0!` in a number
-  column stopped a question that didn't even use that column. So does one `TBD` among
-  the dates. The message, "Something went wrong while reading your data.", doesn't say
-  where to look. A column of 20-digit IDs also stops the question, but there the message
-  names the column.
-- **Also:** some values change without a warning. "Maybe" in a Yes/No column counts
-  as No if the sheet needs cleaning, and codes such as `02104` lose the zero.
-- **Where:** [`runner.py:566`](../backend/scripts/data_analysis_agent/analysis/services/preparation/runner.py#L566),
-  [`transform.py:363`](../backend/scripts/data_analysis_agent/analysis/services/preparation/transform.py#L363)
-  and [`inference.py:281`](../backend/scripts/data_analysis_agent/analysis/services/profiling/inference.py#L281)
-- **Fix:** only stop when the question needs that column, and say which cell is the
-  problem. Keep long IDs and codes with a leading zero as text, and leave "Maybe"
-  blank.
+- **What happened:** one `pending`, `#DIV/0!` or `TBD` stopped every question about the
+  sheet, even when the question didn't need that column, and the message didn't say where
+  to look. A column of 20-digit IDs stopped them too. Some values also changed without a
+  warning: the zip code `02104` lost its zero, and "Maybe" in a Yes/No column could count
+  as No.
+- **What changed:** the question decides how a column is read ([`column_use.py`](../backend/scripts/data_analysis_agent/runtime/planning/column_use.py)).
+  - **In a calculation**, an odd cell counts as empty and the panel names it: "pending" in
+    C5 isn't a number, so it counts as an empty cell.
+  - **In a list or a group**, every value stays as you wrote it. Room "Lobby" keeps its
+    own total, and "Which sales are still pending?" gets an answer.
+  - **Codes** such as `02104`, long IDs and phone numbers are never read as numbers.
+- **Not as planned:** the first idea was to stop when the question needs that column.
+  Now it answers and names the cell, so you can decide if that cell matters.
+- **Fixed as well:**
+  - Plans that look for the highest or lowest value of a group always failed.
+  - A month without any sales stopped a sheet with the months across the top.
+  - Rows below an empty row didn't count if one of them had an odd cell.
+  - Rooms 2, 10 and "14a" now stay in that order, as in a spreadsheet.
+- **Checked with real Gemini:** 39 questions about sheets with odd cells. Every total,
+  average, list and count was right. Before the fix, only 4 of the first 18 were. Questions
+  about the highest sales have the right row on top, but show the others too
+  ([P37](#p37-top-3-shows-every-row)). In the real page, a sheet with `pending`, `#DIV/0!`,
+  "Lobby" and an empty row gave the right totals.
+- **Good to know:** in a sheet, more than half of the cells decide if a column holds
+  numbers, dates or yes/no. In a PDF, at least 90% have to agree.
+- **Tests:** [`test_data_analysis_odd_cells.py`](../backend/tests/test_data_analysis_odd_cells.py),
+  `WholeAnswerPathTests` in [`test_data_analysis_answer_path.py`](../backend/tests/test_data_analysis_answer_path.py)
+  and `npm run verify:analyst-panel` in `frontend/my-app`.
 
 ### P9. Identical rows are deleted
 
@@ -488,8 +508,52 @@ P7, P8 and P31, which stopped some of these, are fixed now.
 - **What changed:** the page asks visitors to sign in first ([`proxy.ts`](../frontend/my-app/proxy.ts)).
 - **Test:** `npm run verify:signed-in-pages` in `frontend/my-app`.
 
+### P35. "5 million" counts as 5
+
+**Tested** with a scripted AI.
+
+- **What happens:** the agent skips words and signs next to a number. "5 million" counts
+  as 5, and "€200" is added to "$100" as if they were the same. A cell with "20%" as text
+  counts as 20, while a real percentage cell holds 0.2.
+- **Where:** `read_number` in [`inference.py:313`](../backend/scripts/data_analysis_agent/analysis/services/profiling/inference.py#L313)
+- **Fix:** multiply by the word, and tell the user when one column mixes currencies or
+  percentages.
+
+### P36. European numbers in a CSV file
+
+**Tested** by reading a small file.
+
+- **What happens:** `1.200` becomes 1.2, while `1.300,50` in the same column becomes
+  1300.5. The total is wrong, and nothing says so.
+- **Where:** [`csv_reader.py:55`](../backend/scripts/data_analysis_agent/spreadsheet_io/csv_reader.py#L55)
+  reads every cell on its own.
+- **Fix:** let the whole column show whether the dot or the comma marks the decimals, as
+  [P31](#p31-dates-are-read-wrong) does for dates.
+
+### P37. "Top 3" shows every row
+
+**Tested** with real Gemini.
+
+- **What happens:** "Show the 3 highest sales" and "Which order had the highest sales?"
+  put the right rows on top, but show all the others below them.
+- **Why:** a plan can sort, but it has no step that keeps only the first rows.
+- **Fix:** add such a step to [`plans.py`](../backend/scripts/data_analysis_agent/runtime/models/plans.py)
+  and to the engine.
+
+### P38. Order numbers show as "[redacted]"
+
+**Tested** with a scripted AI.
+
+- **What happens:** order numbers such as `A-1001` in a column called "Order ID", phone
+  numbers and email addresses show as "[redacted]" in the result, although they come from
+  the user's own sheet.
+- **Where:** [`previews.py`](../backend/scripts/data_analysis_agent/runtime/execution/results/previews.py)
+  uses the privacy check that is meant for what the AI gets to see.
+- **Fix:** hide these values from the AI only.
+
 All [20 questions](#the-20-test-questions) now give a correct answer or a clear message.
-**Step 2 is done when** P32 is fixed too.
+P35 to P38 turned up while fixing P32. **Step 2 is done when** they are fixed too, but
+step 3 doesn't have to wait for them.
 
 ---
 
@@ -503,7 +567,7 @@ table. Then turn `compose_response` back on:
 
 1. Let the engine run it ([`contracts.py:32`](../backend/scripts/data_analysis_agent/runtime/execution/contracts.py#L32)).
 2. Offer it again ([`capabilities.py:15`](../backend/scripts/data_analysis_agent/runtime/models/capabilities.py#L15)).
-3. In [`planner.py`](../backend/scripts/data_analysis_agent/runtime/planning/planner.py#L159), take
+3. In [`planner.py`](../backend/scripts/data_analysis_agent/runtime/planning/planner.py#L165), take
    `ComposeResponseStep` off the hidden steps and "written answers" off the list of
    things the agent can't do.
 
@@ -708,4 +772,7 @@ numbers matched a separate calculation. Questions 17 to 20 were buttons in the p
 - **After fixing P31:** the 16 data questions again, about 140 questions about dates on
   made-up sheets, and three by clicking in the real page: typed dates, pasted dates and
   months across the top. That took 351 small AI calls and cost about $1.31.
+- **After fixing P32:** the 16 data questions again, 39 questions about sheets with odd
+  cells, and two by clicking in the real page. With repeats, that took 247 small AI calls
+  and cost about $0.74.
 - **Not checked:** the real database and file storage, and signed-in use.

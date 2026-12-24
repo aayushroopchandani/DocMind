@@ -18,6 +18,7 @@ from pydantic import (
 )
 
 from .artifacts import BlobReference
+from .workbook import a1_bounds, column_label
 
 
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -111,6 +112,8 @@ class SpreadsheetRangeLocator(BaseModel):
     # Rows below an empty row that may belong to the table above them.
     may_belong_above: bool = False
     unclear_date: UnclearDate | None = None
+    # The rows of the sheet that the table holds, as pairs of a first and a last row.
+    row_blocks: tuple[tuple[int, int], ...] = Field(default=(), max_length=200)
 
     model_config = ConfigDict(
         extra="forbid",
@@ -125,6 +128,16 @@ class SpreadsheetRangeLocator(BaseModel):
         if not _A1_RANGE_RE.fullmatch(normalized.upper()):
             raise ValueError("range_a1 must be a bounded A1 range")
         return normalized
+
+    def cell(self, *, row_index: int, column_index: int) -> str | None:
+        """Return where a value of the table stands in the sheet, such as C5."""
+
+        _, first_column, _, _ = a1_bounds(self.range_a1)
+        for first_row, last_row in self.row_blocks:
+            if first_row + row_index <= last_row:
+                return f"{column_label(first_column + column_index)}{first_row + row_index}"
+            row_index -= last_row - first_row + 1
+        return None
 
 
 class UploadedFileLocator(BaseModel):

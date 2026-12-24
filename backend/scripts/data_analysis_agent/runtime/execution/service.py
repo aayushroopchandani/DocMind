@@ -220,7 +220,12 @@ class NativeExecutionService:
             for item in resolved:
                 path = directory / f"input-{item.alias}.arrow"
                 try:
-                    staging.write_ipc(item.columns, item.rows, path=path)
+                    staging.write_ipc(
+                        item.columns,
+                        item.rows,
+                        path=path,
+                        odd_columns=item.odd_columns,
+                    )
                 except staging.StagingError as error:
                     return self._failure(
                         plan,

@@ -228,6 +228,19 @@ class CsvReaderTests(unittest.TestCase):
         self.assertIs(cell.type, CellType.STRING)
         self.assertEqual(cell.value, "007")
 
+    def test_keeps_every_digit_of_a_long_id(self) -> None:
+        """P32: a sheet rounds a number after 15 digits."""
+
+        document = read_csv(
+            b"id\n12345678901234567890\n123456789012345\n",
+            name="orders.csv",
+        )
+        long_id, number = (_cell_at(document.sheets[0], row, 0) for row in (1, 2))
+
+        self.assertIs(long_id.type, CellType.STRING)
+        self.assertEqual(long_id.value, "12345678901234567890")
+        self.assertIs(number.type, CellType.NUMBER)
+
     def test_detects_semicolon_delimiters(self) -> None:
         document = read_csv(b"a;b;c\n1;2;3\n", name="euro.csv")
         self.assertEqual(document.sheets[0].column_count, 3)

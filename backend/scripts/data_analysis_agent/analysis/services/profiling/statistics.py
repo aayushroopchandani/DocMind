@@ -11,7 +11,13 @@ from ...models import (
     TimeColumnStatistics,
     ValueFrequency,
 )
-from .inference import PeriodValue, ValueObservation, normalize_text
+from .inference import (
+    PeriodValue,
+    ValueObservation,
+    is_code,
+    is_error,
+    normalize_text,
+)
 from .rules import FOOTNOTE_RE, ID_LABEL_RE, NUMERIC_TYPES, TEMPORAL_TYPES, TOTAL_RE
 
 
@@ -119,20 +125,34 @@ def time_statistics(
 
 def infer_type(
     observations: Sequence[ValueObservation],
+    *,
+    most_decide: bool = False,
 ) -> tuple[ProfiledDataType, float]:
+    """Tell what a column holds, and which share of its values says so.
+
+    A PDF table is cut out of a page, so nearly all values have to agree. In a sheet,
+    `most_decide`, because the user typed the others into the same column.
+    """
+
     if not observations:
         return ProfiledDataType.EMPTY, 1.0
+    # An error such as #DIV/0! doesn't tell what the column is about.
+    observations = [
+        item for item in observations if not is_error(item.display)
+    ] or observations
     counts = Counter(observation.kind for observation in observations)
     total = len(observations)
+    # A zip code such as 02104 makes the others zip codes too, and not numbers.
+    has_codes = any(is_code(item.display) for item in observations)
     numeric_count = sum(counts[kind] for kind in NUMERIC_TYPES)
     temporal_count = sum(counts[kind] for kind in TEMPORAL_TYPES)
-    if numeric_count / total >= 0.90:
-        inferred = (
-            ProfiledDataType.INTEGER
-            if counts[ProfiledDataType.NUMBER] == 0
-            else ProfiledDataType.NUMBER
-        )
-        return inferred, numeric_count / total
+    number_type = (
+        ProfiledDataType.INTEGER
+        if counts[ProfiledDataType.NUMBER] == 0
+        else ProfiledDataType.NUMBER
+    )
+    if numeric_count / total >= 0.90 and not has_codes:
+        return number_type, numeric_count / total
     if temporal_count / total >= 0.90:
         temporal_counts = {kind: counts[kind] for kind in TEMPORAL_TYPES}
         inferred = max(
@@ -140,11 +160,37 @@ def infer_type(
             key=lambda kind: (temporal_counts[kind], kind.value),
         )
         return inferred, temporal_count / total
+    if most_decide:
+        shares = {
+            kind: counts[kind] / total
+            for kind in (ProfiledDataType.DATE, ProfiledDataType.BOOLEAN)
+        }
+        if not has_codes:
+            numbers = sum(item.numeric is not None for item in observations)
+            shares[number_type] = numbers / total
+        inferred = max(shares, key=shares.__getitem__)
+        if shares[inferred] > 0.50:
+            return inferred, shares[inferred]
     inferred, count = counts.most_common(1)[0]
     confidence = count / total
+    if has_codes:
+        return ProfiledDataType.STRING, confidence
     if confidence >= 0.90:
         return inferred, confidence
     return ProfiledDataType.MIXED, confidence
+
+
+def fits_type(observation: ValueObservation, inferred: ProfiledDataType) -> bool:
+    """Tell if a value can be used as the type of its column.
+
+    Months, quarters and years are labels, and a label can be any text.
+    """
+
+    if inferred in NUMERIC_TYPES:
+        return observation.numeric is not None
+    if inferred in {ProfiledDataType.DATE, ProfiledDataType.BOOLEAN}:
+        return observation.kind == inferred
+    return True
 
 
 def declared_type_matches(declared: str, inferred: ProfiledDataType) -> bool:

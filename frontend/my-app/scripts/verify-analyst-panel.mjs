@@ -133,6 +133,7 @@ check(
       issue("profile_cache_missed", "Something about the pipeline."),
       issue("fixed_amount_per_row", "The rent was counted for every row."),
       issue("unclear_dates", "01/05/2025 can mean two days."),
+      issue("odd_cells", '"pending" in C5 isn\'t a number.'),
       issue("needs_more_detail", "A reason to stop."),
     ],
   })),
@@ -140,6 +141,7 @@ check(
     "2 rows are identical.",
     "The rent was counted for every row.",
     "01/05/2025 can mean two days.",
+    '"pending" in C5 isn\'t a number.',
   ],
 );
 check(
@@ -238,6 +240,36 @@ check(
     "Show Sales by Region",
     "Which Region has the highest Sales?",
     "What is the average Sales by Region?",
+    "Find missing values",
+  ],
+);
+check(
+  "one other word in a column doesn't matter",
+  sheetSuggestions(sheet([
+    ["Region", "Sales"],
+    ["North", 100],
+    ["North", "pending"],
+    [7, 140],
+  ])),
+  [
+    "Show Sales by Region",
+    "Which Region has the highest Sales?",
+    "What is the average Sales by Region?",
+    "Find missing values",
+  ],
+);
+check(
+  "but a column with only numbers is safer, and a room or TRUE isn't an amount",
+  sheetSuggestions(sheet([
+    ["Region", "Room", "Paid", "Gate", "Room revenue"],
+    ["North", 101, true, 1, 100],
+    ["North", 102, false, 2, 130],
+    ["South", 103, true, "B3", 140],
+  ])),
+  [
+    "Show Room revenue by Region",
+    "Which Region has the highest Room revenue?",
+    "What is the average Room revenue by Region?",
     "Find missing values",
   ],
 );

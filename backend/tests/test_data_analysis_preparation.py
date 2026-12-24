@@ -1091,6 +1091,50 @@ class DatasetPreparationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(period_column.data_type, NormalizedDataType.STRING)
         self.assertEqual(period_column.semantic_role, "time_period")
 
+    async def test_cells_that_the_question_doesnt_need_can_be_unreadable(self) -> None:
+        """P7: a few loose cells don't stop a question about the table."""
+
+        columns = [
+            {"key": "metric", "label": "Metric", "type": "string"},
+            {"key": "value", "label": "Value", "type": "number"},
+        ]
+        raw = [
+            _raw_table(name, columns=columns, rows=[{"metric": "Revenue", "value": 1}])
+            for name in ("sales", "notes")
+        ]
+        (sales, sales_profile), (notes, notes_profile) = map(_dataset_and_profile, raw)
+        sheet = {"source_type": "spreadsheet_range", "range_a1": "D1:E2"}
+        notes = notes.model_copy(update=sheet)
+
+        for needed, status, codes in (
+            (sales, NormalizationStatus.READY, ["sheet_table_left_out"]),
+            # The question is about these cells, so it does stop.
+            (notes, NormalizationStatus.FAILED, []),
+        ):
+            with self.subTest(needed=needed.table_id):
+                outcome = await DatasetPreparationRunner(
+                    # The rows of the second table are missing.
+                    dataset_repository=_DatasetRepository(raw[0]),
+                    normalized_repository=_NormalizedRepository(),
+                ).run(
+                    run_id="run-loose-cells",
+                    user_id="user-1",
+                    document_ids=(DOCUMENT_ID,),
+                    requirements=_requirements().model_copy(
+                        update={"workbook_context_required": True}
+                    ),
+                    assessment=_assessment(needed),
+                    evidence=_evidence(sales).model_copy(
+                        update={"datasets": (sales, notes)}
+                    ),
+                    profiles=_profiles(sales_profile).model_copy(
+                        update={"profiles": (sales_profile, notes_profile)}
+                    ),
+                )
+
+                self.assertEqual(outcome.artifact.status, status)
+                self.assertEqual([note.code for note in outcome.warnings], codes)
+
     async def test_source_version_change_returns_structured_failure(self) -> None:
         raw = _raw_table(
             "versioned-table",

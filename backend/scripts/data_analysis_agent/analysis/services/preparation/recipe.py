@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from ...models import (
@@ -12,6 +13,7 @@ from ...models import (
     MaterializationType,
     NormalizedColumn,
     NormalizedDataType,
+    OddCells,
     ProfiledDataType,
     SemanticRole,
     TableOrientation,
@@ -133,9 +135,25 @@ def _source_columns(
             unit=profiles[column.key].detected_unit,
             semantic_role=profiles[column.key].semantic_role,
             source_column_keys=(column.key,),
+            odd_cells=profiles[column.key].odd_cells,
         )
         for column in dataset.columns
         if column.key in profiles
+    )
+
+
+def _all_odd_cells(columns: Sequence[NormalizedColumn]) -> OddCells | None:
+    """Add up the odd cells of columns that become one column."""
+
+    found = [column.odd_cells for column in columns if column.odd_cells is not None]
+    if not found:
+        return None
+    return OddCells(
+        count=sum(item.count for item in found),
+        examples=tuple(
+            dict.fromkeys(example for item in found for example in item.examples)
+        )[:3],
+        first_cell=found[0].first_cell,
     )
 
 
@@ -191,6 +209,7 @@ def _long_output_columns(
                 data_type=value_data_type,
                 semantic_role=SemanticRole.METRIC,
                 source_column_keys=value_keys,
+                odd_cells=_all_odd_cells([source_by_key[key] for key in value_keys]),
             ),
             NormalizedColumn(
                 key=unit_key,
@@ -313,7 +332,8 @@ def build_cleaning_recipe(
     numeric_normalization_keys = tuple(
         item.key
         for item in profile.columns
-        if (
+        if item.odd_cells is None
+        and (
             item.inferred_type in _NUMERIC_TYPES
             or (
                 item.inferred_type == ProfiledDataType.MIXED
@@ -341,7 +361,9 @@ def build_cleaning_recipe(
     period_normalization_keys = tuple(
         item.key
         for item in profile.columns
-        if item.inferred_type in _PERIOD_TYPES and item.declared_type != "date"
+        if item.odd_cells is None
+        and item.inferred_type in _PERIOD_TYPES
+        and item.declared_type != "date"
     )
     if period_normalization_keys:
         transformations.append(
@@ -452,6 +474,10 @@ def build_cleaning_recipe(
                 )
             )
 
+    # A month without any sales yet says nothing about the others.
+    value_types = {profiles_by_key[key].inferred_type for key in value_keys} - {
+        ProfiledDataType.EMPTY
+    }
     if (
         period_keys
         and dimension_keys
@@ -466,10 +492,7 @@ def build_cleaning_recipe(
             series_label="Period",
             value_data_type=(
                 NormalizedDataType.DECIMAL
-                if all(
-                    profiles_by_key[key].inferred_type in _NUMERIC_TYPES
-                    for key in value_keys
-                )
+                if value_types and value_types <= _NUMERIC_TYPES
                 else NormalizedDataType.UNKNOWN
             ),
             row_type_key=row_type_key,

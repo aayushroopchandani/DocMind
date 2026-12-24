@@ -19,6 +19,7 @@ from scripts.data_analysis_agent.analysis.services.profiling.inference import (
     MONTH_NUMBERS,
     TIME_OF_DAY,
     calendar_date,
+    is_error,
     is_missing,
     normalize_text,
     parse_year_first_date,
@@ -37,8 +38,6 @@ _Place = tuple[int, int]
 _OTHER_PARTS = re.compile(
     r'"[^"]*"|\\.|[_*].|\[(?!(?:h+|m+|s+)\])[^\]]*\]', re.IGNORECASE
 )
-# What a formula shows when it goes wrong.
-_ERROR = re.compile(r"#(?:N/A|[A-Z0/]+[!?])")
 _WEEKDAY = (
     r"(?:(?:mon|tues?|wed(?:nes)?|thu(?:rs)?|fri|sat(?:ur)?|sun)(?:day)?\.?,?\s+)?"
 )
@@ -71,7 +70,7 @@ _MONTH = re.compile(
 class SheetDates:
     """The dates in a table, by row and column, as text such as 2025-01-05."""
 
-    # None is a cell in a date column without a date in it, such as #VALUE!.
+    # None is a date cell without a date in it, such as one that shows an empty cell.
     cells: Mapping[_Place, str | None] = field(default_factory=dict)
     # The columns that hold nothing but days. Whole months are a kind of label.
     columns: frozenset[int] = frozenset()
@@ -193,7 +192,7 @@ def _read_cells(
     for place in places:
         row, column = place
         value = snapshot.values[row][column]
-        if is_missing(value):
+        if is_missing(value) or is_error(value):
             continue
         if cell_kind(snapshot, row, column) is WorkbookCellType.DATE:
             if (day := _day_number_to_date(value)) is not None:
@@ -202,8 +201,6 @@ def _read_cells(
                 empty.append(place)
         elif isinstance(value, str) and (found := _written_date(value)) is not None:
             written[place] = found
-        elif isinstance(value, str) and _ERROR.fullmatch(value):
-            empty.append(place)
         else:
             others[place] = value
 
@@ -216,9 +213,9 @@ def _read_cells(
     in_numbers = [item for item in written.values() if isinstance(item, _InNumbers)]
     fitting = _fitting(in_numbers)
     only_dates = not others
-    if not only_dates or not fitting:
-        # Either a word such as "TBD" is among them, or no order fits all of them, such
-        # as 13/01/2025 and 01/13/2025. Half a column of dates only causes trouble.
+    if len(cells) + len(written) <= len(others) or not fitting:
+        # Either most cells hold something else, or no order fits all the dates, such as
+        # 13/01/2025 and 01/13/2025. Half a column of dates only causes trouble.
         only_dates = only_dates and not written
         written, in_numbers = {}, []
     if not cells and not written:

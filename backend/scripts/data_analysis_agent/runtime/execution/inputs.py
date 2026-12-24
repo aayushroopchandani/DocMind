@@ -54,6 +54,8 @@ class ResolvedInput:
     content_signature: str
     columns: tuple[PlanColumn, ...]
     rows: tuple[dict[str, JsonValue], ...]
+    # The columns that are known to hold a few other words, such as "pending".
+    odd_columns: frozenset[str] = frozenset()
 
     @property
     def row_count(self) -> int:
@@ -204,6 +206,11 @@ class MongoNormalizedInputResolver:
                     content_signature=dataset_content_signature(dataset),
                     columns=dataset.columns,
                     rows=verify_rows(dataset, rows),
+                    odd_columns=frozenset(
+                        column.key
+                        for column in reference.columns
+                        if column.odd_cells is not None
+                    ),
                 )
             )
         return tuple(resolved)

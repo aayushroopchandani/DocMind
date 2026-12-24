@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
+from dataclasses import replace
 from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -14,6 +15,7 @@ from scripts.data_analysis_agent.analysis.models.preparation import (
 from scripts.data_analysis_agent.analysis.models.profile import (
     ColumnProfile,
     DatasetProfiles,
+    OddCells,
 )
 from scripts.data_analysis_agent.analysis.models.requirements import (
     AnalysisRequirements,
@@ -91,6 +93,7 @@ class PlanningColumnSummary(BaseModel):
     maximum: float | None = None
     earliest: str | None = Field(default=None, max_length=40)
     latest: str | None = Field(default=None, max_length=40)
+    odd_cells: OddCells | None = None
     privacy_classification: DataSensitivity = DataSensitivity.NONE
 
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -333,9 +336,11 @@ class PlanningContextBuilder:
             columns = getattr(profile, "columns", ())
             for column in columns:
                 profile_columns.setdefault(column.key, column)
+        odd_cells = {column.key: column.odd_cells for column in normalized.columns}
         column_summaries: list[PlanningColumnSummary] = []
         for column in input_dataset.columns:
             profile = profile_columns.get(column.key)
+            odd = odd_cells.get(column.key)
             numeric = profile.numeric_statistics if profile is not None else None
             examples = profile.example_values if profile is not None else ()
             earliest = latest = None
@@ -355,6 +360,20 @@ class PlanningContextBuilder:
                 values=examples,
                 mode=privacy_mode,
             )
+            if odd is not None:
+                others = self._privacy_gateway.sanitize_examples(
+                    column_key=column.key,
+                    label=column.label,
+                    semantic_role="unknown",
+                    values=odd.examples,
+                    mode=privacy_mode,
+                )
+                odd = odd.model_copy(update={"examples": others.examples})
+                privacy = replace(
+                    privacy,
+                    inspected_count=privacy.inspected_count + others.inspected_count,
+                    redacted_count=privacy.redacted_count + others.redacted_count,
+                )
             privacy_decisions.append(
                 (f"{input_dataset.alias}.{column.key}", privacy)
             )
@@ -380,6 +399,7 @@ class PlanningContextBuilder:
                     maximum=numeric.maximum if numeric is not None else None,
                     earliest=earliest if privacy.examples else None,
                     latest=latest if privacy.examples else None,
+                    odd_cells=odd,
                     privacy_classification=privacy.classification,
                 )
             )

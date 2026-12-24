@@ -127,10 +127,20 @@ def goes_on_below(
 ) -> bool | None:
     """Tell if the rows below an empty row still belong to the table above it.
 
-    Both start in the same column, and the part has no column names. None means that
-    the rows fit, but could be something else, such as "Target 500".
+    Both start in the same column. None means that the rows fit, but could be something
+    else, such as "Target 500".
     """
 
+    if part.header_row_index is not None:
+        # "North" and "pending" look like column names if there are numbers below them,
+        # but not when the table above has a North already.
+        known = _rows_with_known_names(table, part)
+        if part.header_row_index not in known:
+            return False
+        rows = part.model_copy(update={"header_row_index": None, "column_headers": ()})
+        fits = goes_on_below(table, rows)
+        # If that is the only such row, it can also be a table about the North.
+        return fits if len(known) > 1 or fits is False else None
     if part.column_count > table.column_count or any(
         map(_TOTAL_WORD.search, _texts(part, 0).values())
     ):
@@ -140,28 +150,55 @@ def goes_on_below(
     if not any(above):
         # The table has only its names so far, so these are its first rows.
         return True
-    pairs = list(zip(above, below))
-    if any(kinds and not _same_kinds(kinds, other) for kinds, other in pairs):
+    pairs = [(kinds, other) for kinds, other in zip(above, below) if kinds]
+    # A word such as "pending" can stand among the numbers or the dates.
+    if not all(_same_kinds(kinds, other - {"text"}) for kinds, other in pairs):
         return False
+    # Nothing but words there is less certain, such as "Target 500" below some years.
+    is_certain = all("text" in kinds or other != {"text"} for kinds, other in pairs)
     same_width = part.column_count == table.column_count
     if any("number" in kinds for kinds in above):
         if not any("number" in kinds & other for kinds, other in pairs):
             return False
-    elif not same_width:
+    elif not same_width or not is_certain:
         return False
 
+    names = {
+        column: _column_texts(part, column)
+        for column in range(part.column_count)
+        if not above[column] or "text" in above[column]
+    }
+    if any(texts & _column_texts(table, column) for column, texts in names.items()):
+        return True
     # Notes under a table have names of their own, and are rarely as wide as the table.
-    names = [_column_texts(part, column) for column in range(part.column_count)]
-    if (
+    if is_certain and (
         (same_width and part.column_count > 2)
-        or any(
-            texts & _column_texts(table, column) for column, texts in enumerate(names)
+        # No names at all, or only months and years.
+        or all(
+            is_date_text(text) or parse_period(text)
+            for texts in names.values()
+            for text in texts
         )
-        # No names at all, or only dates, months and years.
-        or all(is_date_text(text) or parse_period(text) for text in set().union(*names))
     ):
         return True
     return None
+
+
+def _rows_with_known_names(
+    table: WorkbookRangeSnapshot,
+    part: WorkbookRangeSnapshot,
+) -> list[int]:
+    """Return the rows of a part with a text that the table above has in that column."""
+
+    above = [_column_texts(table, column) for column in range(table.column_count)]
+    return [
+        row
+        for row in range(part.row_count)
+        if any(
+            column < len(above) and text.casefold() in above[column]
+            for column, text in _texts(part, row).items()
+        )
+    ]
 
 
 def _largest_is_a_sum(numbers: dict[int, float], *sums: Sequence[float]) -> bool:

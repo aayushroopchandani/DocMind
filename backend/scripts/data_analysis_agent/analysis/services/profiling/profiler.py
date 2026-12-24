@@ -1,11 +1,11 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
-from typing import Any
+from collections.abc import Collection, Sequence
 
 from scripts.data_analysis_agent.runtime.models.datasets import (
     DatasetColumn,
+    SpreadsheetRangeLocator,
     TabularDataset,
 )
 
@@ -14,15 +14,17 @@ from ...models import (
     ColumnProfile,
     DatasetProfile,
     HydratedDatasetReference,
+    OddCells,
     ProfiledDataType,
     SemanticRole,
     StringColumnStatistics,
 )
 from .inference import ValueObservation, detect_unit, observe_value
 from .rules import ID_LABEL_RE, METRIC_LABEL_RE, NUMERIC_TYPES, TEMPORAL_TYPES
-from .shape import analyze_rows, infer_orientation, score_quality
+from .shape import analyze_rows, every_row_counts, infer_orientation, score_quality
 from .statistics import (
     declared_type_matches,
+    fits_type,
     infer_type,
     numeric_statistics,
     percentage,
@@ -75,34 +77,60 @@ def _semantic_role(
     return SemanticRole.UNKNOWN
 
 
+def _odd_cells(
+    column: DatasetColumn,
+    table: TabularDataset,
+    odd: Sequence[tuple[int, ValueObservation]],
+) -> OddCells | None:
+    if not odd:
+        return None
+    first_row, _ = odd[0]
+    locator = getattr(table, "locator", None)
+    return OddCells(
+        count=len(odd),
+        examples=tuple(dict.fromkeys(item.display[:240] for _, item in odd))[:3],
+        first_cell=(
+            locator.cell(row_index=first_row, column_index=column.source_index)
+            if isinstance(locator, SpreadsheetRangeLocator)
+            and column.source_index is not None
+            else None
+        ),
+    )
+
+
 def _column_profile(
-    column: TableColumn,
-    rows: Sequence[dict[str, Any]],
+    column: DatasetColumn,
+    table: TabularDataset,
     *,
     table_unit: str | None,
+    layout_rows: Collection[int],
 ) -> ColumnProfile:
-    observations: list[ValueObservation] = []
-    examples: list[str] = []
-    seen_examples: set[str] = set()
-    unique_values: set[str] = set()
-    for row in rows:
-        observation = observe_value(row.get(column.key), label=column.label)
-        if observation is None:
-            continue
-        observations.append(observation)
-        unique_values.add(observation.canonical)
-        if observation.canonical not in seen_examples and len(examples) < 3:
-            seen_examples.add(observation.canonical)
-            examples.append(observation.display)
+    found = [
+        (index, observation)
+        for index, row in enumerate(table.rows)
+        if (observation := observe_value(row.get(column.key), label=column.label))
+        is not None
+    ]
+    observations = [observation for _, observation in found]
+    inferred, confidence = infer_type(
+        observations,
+        most_decide=every_row_counts(table),
+    )
+    examples: dict[str, str] = {}
+    for item in observations:
+        if len(examples) < 3 and fits_type(item, inferred):
+            examples.setdefault(item.canonical, item.display)
 
-    total_count = len(rows)
+    total_count = len(table.rows)
     non_null_count = len(observations)
     missing_count = total_count - non_null_count
-    unique_count = len(unique_values)
+    unique_count = len({item.canonical for item in observations})
     cardinality_ratio = unique_count / non_null_count if non_null_count else 0.0
-    inferred, confidence = infer_type(observations)
     numeric_values = [
-        float(item.numeric) for item in observations if item.numeric is not None
+        item.numeric
+        for item in observations
+        if item.numeric is not None
+        and (item.kind in NUMERIC_TYPES or inferred in NUMERIC_TYPES)
     ]
     string_profile = string_statistics(
         observations=observations,
@@ -165,10 +193,19 @@ def _column_profile(
         missing_percentage=percentage(missing_count, total_count),
         unique_count=unique_count,
         cardinality_ratio=rounded(cardinality_ratio),
-        example_values=tuple(examples),
+        example_values=tuple(examples.values()),
         detected_unit=detected_unit,
         type_confidence=rounded(confidence),
         parsing_warnings=tuple(parsing_warnings),
+        odd_cells=_odd_cells(
+            column,
+            table,
+            [
+                (index, item)
+                for index, item in found
+                if not fits_type(item, inferred) and index not in layout_rows
+            ],
+        ),
         numeric_statistics=numeric_statistics(numeric_values),
         time_statistics=time_statistics(observations),
         string_statistics=string_profile,
@@ -189,15 +226,16 @@ class DeterministicDatasetProfiler:
             table.title,
             *(column.label for column in table.columns),
         )
+        row_features = analyze_rows(table)
         columns = tuple(
             _column_profile(
                 column,
-                table.rows,
+                table,
                 table_unit=inferred_table_unit,
+                layout_rows=row_features.layout_rows,
             )
             for column in table.columns
         )
-        row_features = analyze_rows(table)
         orientation, periods_in_headers = infer_orientation(
             table=table,
             profiles=columns,

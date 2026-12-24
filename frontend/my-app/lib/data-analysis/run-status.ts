@@ -78,6 +78,7 @@ const ABOUT_THE_ANSWER = new Set([
   "empty_result",
   "fixed_amount_per_row",
   "identical_rows",
+  "odd_cells",
   "rows_below_empty_row",
   "sheet_not_changed",
   "sheet_table_left_out",

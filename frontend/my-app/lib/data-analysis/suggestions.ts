@@ -4,7 +4,7 @@ type SheetTop = Pick<WorkbookRangeSnapshot, "values" | "cell_types">;
 
 /** Numbers that say nothing when they are added up, such as an ID or a price. */
 const NOT_AN_AMOUNT =
-  /%|\b(id|no|nr|number|code|zip|phone|year|month|day|age|price|rate|percent(age)?|margin)\b/i;
+  /%|\b(id|no|nr|number|code|zip|phone|year|month|day|age|price|rate|percent(age)?|margin)\b|\b(order|invoice|account|room|floor)$/i;
 
 const isFilled = (cell: unknown) =>
   typeof cell === "string" ? cell.trim() !== "" : cell !== null && cell !== undefined;
@@ -28,20 +28,25 @@ export function sheetSuggestions({ values, cell_types }: SheetTop): string[] {
   for (let index = left; typeof names[index] === "string" && isFilled(names[index]); index += 1) {
     const name = String(names[index]).trim();
     const cells = rows.map((row) => row[index]).filter(isFilled);
-    const all = (type: "string" | "number") =>
-      cells.length > 0 && cells.every((cell) => typeof cell === type);
+    const numbers = cells.filter((cell) => typeof cell === "number").length;
+    const words = cells.filter((cell) => typeof cell === "string").length;
+    // Most cells decide, so one "pending" among the sales doesn't matter.
     columns.push({
       name,
       isAmount:
-        all("number") &&
+        numbers > cells.length / 2 &&
         !cell_types.some((row) => row[index] === "date") &&
         !NOT_AN_AMOUNT.test(name),
-      isText: all("string"),
+      hasOnlyNumbers: numbers === cells.length,
+      isText: words > cells.length / 2,
       repeats: new Set(cells).size < cells.length,
     });
   }
 
-  const [amount, otherAmount] = columns.filter((column) => column.isAmount);
+  const amounts = columns.filter((column) => column.isAmount);
+  // Numbers with a word among them can also be names, such as gate 1, 2 and "B3".
+  const onlyNumbers = amounts.filter((column) => column.hasOnlyNumbers);
+  const [amount, otherAmount] = onlyNumbers.length > 0 ? onlyNumbers : amounts;
   const texts = columns.filter((column) => column.isText);
   // "Sales by Region" says more than "Sales by Order", where every row is its own group.
   const group = texts.find((column) => column.repeats) ?? texts[0];

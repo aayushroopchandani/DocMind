@@ -139,8 +139,8 @@ def _sheet_notes(handles: Sequence[DatasetHandle]) -> list[RunIssueSummary]:
             notes.append(
                 RunIssueSummary(
                     code="rows_below_empty_row",
-                    message=f"The rows in {cells} come after an empty row and have no "
-                    "column names, so they may be missing from this answer.",
+                    message=f"The rows in {cells} come after an empty row, so they may "
+                    "be missing from this answer.",
                 )
             )
         if unclear := locator.unclear_date:

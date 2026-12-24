@@ -3,8 +3,8 @@
 docs/known-problems.md describes these problems. P2 to P6 sat one behind the other,
 so every question failed. P7 and P8 stopped many questions, and P9 gave wrong
 totals. P13 to P16 were dead ends after that: approving a plan, or asking the same
-thing again. Each has its own tests here, and the last tests send questions through
-the whole backend, the way the page does.
+thing again. Most have their own tests here, and the last tests send questions
+through the whole backend, the way the page does.
 
 No test here calls a paid service. See tests/whole_backend.py.
 """
@@ -1200,10 +1200,52 @@ def _plan_for(context: dict[str, Any]) -> dict[str, Any]:
     for word, part in _PARTS_OF_A_DATE.items():
         if word in context["prompt"]:
             return _plan_by_time(sheet, part)
+    if "everything" in context["prompt"]:
+        return _plan_with_steps(
+            {
+                "kind": "select_columns",
+                "column_keys": [item["key"] for item in sheet["columns"]],
+                "expected_schema": sheet["columns"],
+            },
+            sheet=sheet,
+        )
     (guard,) = context["workbook_guards"]
     by_label = {item["label"]: item for item in sheet["columns"]}
-    region, sales = by_label["Region"], by_label["Sales"]
+    group = next((name for name in by_label if f"per {name}" in context["prompt"]), None)
+    region = by_label[group or "Region"]
+    # A sheet with a column for each month becomes a list, with the amounts in "Value".
+    sales = by_label.get("Sales") or by_label["Value"]
     total = {**sales, "key": "total_sales", "label": "Total sales"}
+    if "without the pending ones" in context["prompt"]:
+        return _plan_with_steps(
+            {
+                "kind": "filter_rows",
+                "predicate": {
+                    "kind": "compare",
+                    "operator": "not_equal",
+                    "left": {"kind": "column_ref", "column_key": sales["key"]},
+                    "right": {
+                        "kind": "literal",
+                        "value": "pending",
+                        "data_type": "string",
+                    },
+                },
+                "expected_schema": sheet["columns"],
+            },
+            {
+                "kind": "aggregate",
+                "group_by": [region["key"]],
+                "metrics": [
+                    {
+                        "input_column_key": sales["key"],
+                        "function": "sum",
+                        "output_column": total,
+                    }
+                ],
+                "expected_schema": [region, total],
+            },
+            sheet=sheet,
+        )
     condition = _condition_for(context, region, sales)
     if condition:
         return {
@@ -1270,6 +1312,35 @@ def _plan_for(context: dict[str, Any]) -> dict[str, Any]:
                 },
             }
         ],
+        "expected_artifacts": [],
+    }
+
+
+def _plan_with_steps(
+    *steps: dict[str, Any],
+    sheet: dict[str, Any],
+) -> dict[str, Any]:
+    """Return a plan in which each step continues with the result of the last one."""
+
+    aliases = [sheet["alias"], *(f"result_{number}" for number in range(len(steps)))]
+    return {
+        "intent": "What the question asks for.",
+        "assumptions": [],
+        "steps": [
+            {
+                **step,
+                "step_id": f"step_{number}",
+                "executor": "native",
+                "input_alias": aliases[number],
+                "output_alias": aliases[number + 1],
+                "estimate": {
+                    "rows_scanned": sheet["row_count"],
+                    "duration_seconds": 1,
+                },
+            }
+            for number, step in enumerate(steps)
+        ],
+        "write_intents": [],
         "expected_artifacts": [],
     }
 
@@ -1382,7 +1453,57 @@ def _condition_for(
     return None
 
 
+# Someone typed a word where the others are dates, amounts, or yes and no.
+_ODD_CELLS = (
+    ("Date", "Order", "Zip", "Region", "Room", "Paid", "Sales"),
+    (45658, "12345678901234567890", "02104", "North", 10, "Yes", 100),
+    (45659, "12345678901234567891", "10001", "South", 2, "No", 50),
+    ("TBD", "12345678901234567892", "02104", "North", "14a", "Maybe", 30),
+    (45661, "12345678901234567893", "60601", "South", 10, "Yes", 20),
+)
+_PENDING = (
+    ("Region", "Sales"),
+    ("North", 100),
+    ("South", 50),
+    ("North", "pending"),
+    ("South", 20),
+)
+
 _QUESTIONS = {
+    "odd cells elsewhere": Question(
+        "Show sales by region",
+        _ODD_CELLS,
+        date_columns=("Date",),
+    ),
+    "odd cells in a list": Question(
+        "Show everything",
+        _ODD_CELLS,
+        date_columns=("Date",),
+    ),
+    "per room": Question(
+        "Show the sales per Room",
+        _ODD_CELLS,
+        date_columns=("Date",),
+    ),
+    "monthly with TBD": Question(
+        "Show the monthly sales trend",
+        _ODD_CELLS,
+        date_columns=("Date",),
+    ),
+    "pending": Question("Show sales by region", _PENDING),
+    "without pending": Question(
+        "Show sales by region without the pending ones",
+        _PENDING,
+    ),
+    "a column per month": Question(
+        "Show sales by region",
+        (
+            ("Region", "Jan 2025", "Feb 2025", "Mar 2025"),
+            ("North", 100, 30, None),
+            ("South", 50, "pending", None),
+            ("East", 70, 10, None),
+        ),
+    ),
     "dates": Question("Show sales by region", _SHEET, date_columns=("Date",)),
     "wording": Question(
         "What is the total sales by region please?",
@@ -1580,21 +1701,77 @@ class WholeAnswerPathTests(unittest.TestCase):
         self._assert_right_totals("wording")
 
     def test_loose_cells_next_to_the_table(self) -> None:
-        """P7: the planner gets the whole sheet, but not cells that aren't a table."""
+        """P7 and P32: they don't change the answer, not even with an error in them."""
 
         self._assert_right_totals("loose cells")
-        self.assertEqual(
-            notes_of(self.answers["loose cells"]),
-            {
-                "sheet_table_left_out": "The cells in E1:F6 couldn't be read as a "
-                "table, so they were left out."
-            },
-        )
+        self.assertEqual(notes_of(self.answers["loose cells"]), {})
 
     def test_a_sheet_with_two_tables(self) -> None:
         """P7: the planner gets both tables, and that isn't an error."""
 
         self._assert_right_totals("two tables")
+
+    def test_odd_cells_that_the_question_doesnt_need(self) -> None:
+        """P32: each of them stopped the answer, also in a column that isn't used."""
+
+        self._assert_right_totals("odd cells elsewhere")
+        self.assertEqual(notes_of(self.answers["odd cells elsewhere"]), {})
+
+    def test_a_list_shows_what_the_user_wrote(self) -> None:
+        """P32: 02104 lost its zero, a long ID its last digits, and "Maybe" was "No"."""
+
+        self.assertEqual(
+            rows_of(self.answers["odd cells in a list"]),
+            [
+                [date, order, zip_code, region, str(room), paid, sales]
+                for (_, order, zip_code, region, room, paid, sales), date in zip(
+                    _ODD_CELLS[1:],
+                    ("2025-01-01", "2025-01-02", "TBD", "2025-01-04"),
+                    strict=True,
+                )
+            ],
+        )
+        self.assertEqual(notes_of(self.answers["odd cells in a list"]), {})
+
+    def test_a_group_keeps_its_name(self) -> None:
+        """P32: room 14a is a room too, and room 2 still comes before room 10."""
+
+        self.assertEqual(
+            rows_of(self.answers["per room"]),
+            [["2", 50], ["10", 120], ["14a", 30]],
+        )
+
+    def test_the_user_hears_which_cell_didnt_count(self) -> None:
+        """P32: the answer used to be "Something went wrong while reading your data"."""
+
+        for name, rows, note in (
+            (
+                "pending",
+                [["North", 100], ["South", 70]],
+                '"pending" in B4 isn\'t a number, so it counts as an empty cell.',
+            ),
+            (
+                "monthly with TBD",
+                [["2025-01-01", 170], [None, 30]],
+                '"TBD" in A4 isn\'t a date, so it counts as an empty cell.',
+            ),
+            (
+                "a column per month",
+                [["East", 80], ["North", 130], ["South", 50]],
+                '"pending" in C3 isn\'t a number, so it counts as an empty cell.',
+            ),
+        ):
+            with self.subTest(name):
+                self.assertEqual(rows_of(self.answers[name]), rows)
+                self.assertEqual(notes_of(self.answers[name]), {"odd_cells": note})
+
+    def test_a_total_without_the_pending_ones(self) -> None:
+        """P32: real Gemini leaves the word out first, and then adds up the numbers."""
+
+        self.assertEqual(
+            rows_of(self.answers["without pending"]),
+            [["North", 100], ["South", 70]],
+        )
 
     def test_a_question_that_the_sheet_cant_answer(self) -> None:
         """P7: the user hears what is missing."""
@@ -1638,8 +1815,8 @@ class WholeAnswerPathTests(unittest.TestCase):
         self.assertEqual(
             notes_of(answer),
             {
-                "rows_below_empty_row": "The rows in A5:B5 come after an empty row and "
-                "have no column names, so they may be missing from this answer."
+                "rows_below_empty_row": "The rows in A5:B5 come after an empty row, "
+                "so they may be missing from this answer."
             },
         )
 

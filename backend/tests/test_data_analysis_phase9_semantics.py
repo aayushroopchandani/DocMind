@@ -574,6 +574,27 @@ class PivotTests(EngineHarness):
         self.assertTrue(discovered.succeeded, discovered.failure_message)
         self.assertEqual(explicit.content_hash, discovered.content_hash)
 
+    def test_rows_run_in_the_order_of_their_numbers(self) -> None:
+        """P32: rooms with a "14a" among them are text, and 2 still comes before 10."""
+
+        rows = [
+            {"region": room, "quarter": quarter, "amount": 1.0}
+            for room in ("10", "14a", "2")
+            for quarter in ("Q1", "Q2")
+        ]
+
+        result = self.run_recipe(
+            [self._step(PivotCategoryPolicy(mode="discover", maximum_categories=10))],
+            {"src": (self.columns, rows)},
+            result_alias="wide",
+        )
+
+        self.assertTrue(result.succeeded, result.failure_message)
+        self.assertEqual(
+            [row["region"] for row in self.rows_of(result)],
+            ["2", "10", "14a"],
+        )
+
     def test_a_declared_category_with_no_rows_still_becomes_a_column(self) -> None:
         output = (*self.output, column("Q3", PlanDataType.NUMBER))
         step = self._step(

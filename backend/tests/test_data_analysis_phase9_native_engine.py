@@ -13,6 +13,7 @@ import tempfile
 import unittest
 from datetime import date
 from pathlib import Path
+from typing import get_args
 
 import polars as pl
 
@@ -275,6 +276,37 @@ class SortOperationTests(NativeEngineTestCase):
         tied = [row["name"] for row in self.rows_of(result) if row["score"] == 2]
         self.assertEqual(tied, ["a", "d"])
 
+    def test_numbers_in_a_text_column_keep_their_order(self) -> None:
+        """P32: rooms with a "14a" among them are text, and 2 still comes before 10."""
+
+        columns = (_column("score", PlanDataType.STRING),)
+        rows = [
+            {"score": room}
+            for room in ("Lobby", "10", None, "14a", "2", "-1", "2.5", "007")
+        ]
+        in_order = ["-1", "2", "2.5", "007", "10", "14a", "Lobby"]
+        for direction, nulls, expected in (
+            ("ascending", "last", [*in_order, None]),
+            ("ascending", "first", [None, *in_order]),
+            ("descending", "last", [*reversed(in_order), None]),
+            ("descending", "first", [None, *reversed(in_order)]),
+        ):
+            with self.subTest(direction=direction, nulls=nulls):
+                step = self._sort(direction=direction, nulls=nulls)
+
+                result = self.run_recipe(
+                    [step.model_copy(update={"expected_schema": columns})],
+                    columns,
+                    rows,
+                    result_alias="sorted",
+                )
+
+                self.assertTrue(result.succeeded, result.failure_message)
+                self.assertEqual(
+                    [row["score"] for row in self.rows_of(result)],
+                    expected,
+                )
+
 
 class SelectOperationTests(NativeEngineTestCase):
     def test_select_narrows_and_reorders_columns(self) -> None:
@@ -480,11 +512,17 @@ class AggregateOperationTests(NativeEngineTestCase):
         {"region": "east", "amount": 2.0},
     )
 
-    def _aggregate(self, *, group_by=("region",), null_policy="ignore"):
+    def _aggregate(
+        self,
+        *,
+        group_by=("region",),
+        null_policy="ignore",
+        function="sum",
+    ):
         total = _column("total", PlanDataType.NUMBER)
         metric = AggregateMetric(
             input_column_key="amount",
-            function="sum",
+            function=function,
             output_column=total,
             null_policy=null_policy,
         )
@@ -518,6 +556,50 @@ class AggregateOperationTests(NativeEngineTestCase):
                 {"region": "east", "total": 12.0},
                 {"region": "west", "total": 5.0},
             ],
+        )
+
+    def test_every_function_that_a_plan_can_name(self) -> None:
+        """P32: the engine called "min" and "max" by another name, so they failed."""
+
+        expected = {
+            "sum": 12.0,
+            "mean": 6.0,
+            "median": 6.0,
+            "min": 2.0,
+            "max": 10.0,
+            # Rows count, also the one without an amount.
+            "count": 3,
+            "count_distinct": 2,
+            "standard_deviation": 32**0.5,
+        }
+        self.assertEqual(
+            set(get_args(AggregateMetric.model_fields["function"].annotation)),
+            set(expected),
+        )
+        for function, east in expected.items():
+            with self.subTest(function):
+                result = self.run_recipe(
+                    [self._aggregate(function=function)],
+                    self.columns,
+                    self.rows,
+                    result_alias="aggregated",
+                )
+
+                self.assertTrue(result.succeeded, result.failure_message)
+                self.assertAlmostEqual(self.rows_of(result)[0]["total"], east)
+
+    def test_groups_run_in_the_order_of_their_numbers(self) -> None:
+        result = self.run_recipe(
+            [self._aggregate()],
+            self.columns,
+            [{"region": room, "amount": 1.0} for room in ("10", "14a", "2", "10")],
+            result_alias="aggregated",
+        )
+
+        self.assertTrue(result.succeeded, result.failure_message)
+        self.assertEqual(
+            [(row["region"], row["total"]) for row in self.rows_of(result)],
+            [("2", 1.0), ("10", 2.0), ("14a", 1.0)],
         )
 
     def test_a_grand_total_needs_no_group_keys(self) -> None:

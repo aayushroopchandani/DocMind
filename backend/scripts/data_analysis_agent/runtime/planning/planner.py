@@ -102,6 +102,12 @@ For amounts per month, quarter or year, derive a period column with date_trunc. 
 such labels, and keeps January 2024 and January 2025 apart. Use date_part only for what
 repeats, such as weekdays, which run from 1 for Monday to 7 for Sunday.
 
+A column of numbers, dates or yes/no answers can also hold a few other words. Then
+odd_cells says how many and shows some of them. When the plan calculates, sorts or
+compares amounts with that column, these cells count as empty on their own, so never
+filter them out or convert the column for that. To look for such a word, compare the
+column with it as a string.
+
 Every row counts, also when two rows are exactly the same. When the question asks to
 leave duplicate rows out, start with one deduplicate step that has every column of the
 table in key_columns, and use its output for the next steps, such as the totals.
@@ -433,10 +439,16 @@ class TypedAnalysisPlanner:
 
 
 def _model_context(context: PlanningContext) -> dict[str, object]:
-    return context.model_dump(
+    data = context.model_dump(
         mode="json",
         exclude={"user_id", "workspace_id"},
     )
+    for dataset in data["dataset_summaries"]:
+        for column in dataset["columns"]:
+            if column["odd_cells"] is None:
+                # Nearly every column, so this would only make the question longer.
+                del column["odd_cells"]
+    return data
 
 
 @lru_cache(maxsize=1)

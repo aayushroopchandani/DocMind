@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 from datetime import datetime, timezone
 from textwrap import shorten
 from typing import Protocol
@@ -9,7 +9,10 @@ from scripts.data_analysis_agent.ai_service import AI_SERVICE_REFUSED
 from scripts.data_analysis_agent.analysis.models.preparation import (
     NormalizationResult,
 )
-from scripts.data_analysis_agent.analysis.models.profile import DatasetProfiles
+from scripts.data_analysis_agent.analysis.models.profile import (
+    DatasetProfiles,
+    OddCells,
+)
 from scripts.data_analysis_agent.analysis.models.requirements import (
     AnalysisRequirements,
 )
@@ -57,6 +60,7 @@ from ..repositories.plans import (
 )
 from .context import PlanningContext, PlanningContextBuilder, PlanningContextError
 from .canonicalization import canonicalize_proposal
+from .column_use import LABEL_TYPES, read_as_text, read_columns_as_used
 from .contracts import (
     PlanValidationIssue,
     PlanValidationLayer,
@@ -155,7 +159,7 @@ class AnalysisPlanningService:
             and existing_admission is not None
             and not existing_admission.rejected
             and context.capabilities.supports_plan_version(existing.plan_version)
-            and existing.input_signature == context.input_signature
+            and _is_about_the_same_data(existing, context)
             and existing.status
             in {
                 AnalysisPlanStatus.READY,
@@ -216,7 +220,8 @@ class AnalysisPlanningService:
             invocation = await self._planner.propose(context)
             invocations.append(invocation)
             original = invocation.proposal
-            draft = _draft(context, original)
+            as_used = self._read_as_used(context, original)
+            draft = _draft(as_used, original)
             await progress.emit(
                 PlanningProgress(
                     event_type=AnalysisEventType.PLAN_GENERATED,
@@ -235,7 +240,7 @@ class AnalysisPlanningService:
             )
             report = self._validator.validate(
                 draft=draft,
-                context=context,
+                context=as_used,
                 conflicting_write_targets=conflicting_targets,
             )
             if report.valid and _counts_a_fixed_amount_per_row(draft):
@@ -287,7 +292,8 @@ class AnalysisPlanningService:
                     issues=report.errors,
                 )
                 invocations.append(repaired)
-                draft = _draft(context, repaired.proposal)
+                as_used = self._read_as_used(context, repaired.proposal)
+                draft = _draft(as_used, repaired.proposal)
                 await progress.emit(
                     PlanningProgress(
                         event_type=AnalysisEventType.PLAN_GENERATED,
@@ -306,7 +312,7 @@ class AnalysisPlanningService:
                 )
                 report = self._validator.validate(
                     draft=draft,
-                    context=context,
+                    context=as_used,
                     conflicting_write_targets=conflicting_targets,
                 )
             except PlannerOutputError as exc:
@@ -407,9 +413,28 @@ class AnalysisPlanningService:
             warnings=(
                 *_unchanged_sheet_notice(context),
                 *_fixed_amount_notice(draft),
+                *_odd_cells_notice(draft, context),
             ),
             token_usage=_sum_usage(invocations, failed_usages),
             token_usage_by_stage=_stage_usage(invocations, failed_stages),
+        )
+
+    def _read_as_used(
+        self,
+        context: PlanningContext,
+        proposal: PlanProposal,
+    ) -> PlanningContext:
+        def count_problems(candidate: PlanningContext) -> int:
+            report = self._validator.validate(
+                draft=_draft(candidate, proposal),
+                context=candidate,
+            )
+            return len(report.errors)
+
+        return read_columns_as_used(
+            context,
+            proposal,
+            count_problems=count_problems,
         )
 
     async def decide_plan(
@@ -572,6 +597,18 @@ def _draft(
     )
 
 
+def _is_about_the_same_data(plan: AnalysisPlan, context: PlanningContext) -> bool:
+    """Tell if a stored plan still fits, even if it reads a column as text."""
+
+    columns = {
+        (dataset.alias, column.key)
+        for dataset in plan.input_datasets
+        for column in dataset.columns
+        if column.data_type is PlanDataType.STRING
+    }
+    return plan.input_signature == read_as_text(context, columns).input_signature
+
+
 def _build_plan_data(
     *,
     draft: AnalysisPlanDraft,
@@ -703,6 +740,58 @@ def _fixed_amount_notice(draft: AnalysisPlanDraft) -> tuple[RunIssueSummary, ...
             code=_FIXED_AMOUNT_PER_ROW,
             message="The fixed amount was counted for every row, not once per group.",
         ),
+    )
+
+
+def _odd_cells_notice(
+    draft: AnalysisPlanDraft,
+    context: PlanningContext,
+) -> tuple[RunIssueSummary, ...]:
+    """Say which cells don't count, because they hold no number or no date."""
+
+    odd_cells = {
+        (dataset.alias, column.key): column.odd_cells
+        for dataset in context.dataset_summaries
+        for column in dataset.columns
+    }
+    found: dict[tuple[str, str], list[tuple[str, OddCells]]] = {}
+    for dataset in draft.input_datasets:
+        for column in dataset.columns:
+            cells = odd_cells.get((dataset.alias, column.key))
+            if cells is None or column.data_type in LABEL_TYPES:
+                continue
+            kind = {
+                PlanDataType.DATE: ("a date", "dates"),
+                PlanDataType.BOOLEAN: ("yes or no", "yes or no"),
+            }.get(column.data_type, ("a number", "numbers"))
+            found.setdefault(kind, []).append((column.label, cells))
+    return tuple(
+        RunIssueSummary(code="odd_cells", message=_odd_cells_message(kind, columns))
+        for kind, columns in found.items()
+    )
+
+
+def _odd_cells_message(
+    kind: tuple[str, str],
+    columns: Sequence[tuple[str, OddCells]],
+) -> str:
+    one, many = kind
+    names = [f'"{shorten(label, 40, placeholder="...")}"' for label, _ in columns]
+    if len(names) > 3:
+        names[2:] = [f"{len(names) - 2} other columns"]
+    where = " and ".join(filter(None, (", ".join(names[:-1]), names[-1])))
+    first = columns[0][1]
+    # A PDF has no cells, and the text of a cell can be private.
+    text = [f'"{shorten(value, 40, placeholder="...")}"' for value in first.examples[:1]]
+    example = " in ".join([*text, *filter(None, [first.first_cell])])
+    count = sum(cells.count for _, cells in columns)
+    if count == 1:
+        cell = example if first.first_cell else f"{example or 'A cell'} in {where}"
+        return f"{cell} isn't {one}, so it counts as an empty cell."
+    such_as = f", such as {example}" if example else ""
+    return (
+        f"{count:,} cells in {where} aren't {many}{such_as}. "
+        "They count as empty cells."
     )
 
 

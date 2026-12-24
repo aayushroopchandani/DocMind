@@ -25,7 +25,6 @@ from ....models.plans import (
     RenameColumnsStep,
     SelectColumnsStep,
 )
-from .. import semantics
 from ..expression_compiler import compile_expression, strict_zero_divisors
 from ..schema import polars_dtype
 from .base import (
@@ -35,6 +34,7 @@ from .base import (
     register,
     require_columns,
 )
+from .rows import sort_rows
 
 
 NUMERIC_OUTPUTS = frozenset(
@@ -220,12 +220,7 @@ def _apply_fill(
     if step.order_by:
         # The plan contract already requires order_by for directional fills;
         # applying it here is what makes "previous row" mean something fixed.
-        ordered = frame.sort(
-            by=[key.column_key for key in step.order_by],
-            descending=[key.direction == "descending" for key in step.order_by],
-            nulls_last=[key.nulls == "last" for key in step.order_by],
-            maintain_order=semantics.SORT_IS_STABLE,
-        )
+        ordered = sort_rows(frame, step.order_by)
     return ordered.with_columns(
         [
             _fill_expression(rule, schema.get(rule.column_key), step).alias(

@@ -10,23 +10,49 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
+from typing import TypeVar
 
 import polars as pl
 
-from ....models.plans import DeduplicateStep, FilterRowsStep, SortRowsStep
+from ....models.plans import DeduplicateStep, FilterRowsStep, SortKey, SortRowsStep
 from .. import semantics
 from ..expression_compiler import compile_expression
 from .base import Columns, Operation, register, require_columns
 
 
-def _sort_arguments(keys) -> dict[str, object]:
-    return {
-        "by": [key.column_key for key in keys],
-        "descending": [key.direction == "descending" for key in keys],
-        "nulls_last": [key.nulls == "last" for key in keys],
-        "maintain_order": semantics.SORT_IS_STABLE,
-    }
+_Frame = TypeVar("_Frame", pl.LazyFrame, pl.DataFrame)
+
+
+def sort_rows(frame: _Frame, keys: Sequence[SortKey]) -> _Frame:
+    """Sort rows like a spreadsheet, so numbers in a text column keep their order.
+
+    Rooms with a "14a" among them are text. They still run 1, 2, 10, 14a, and not
+    1, 10, 14a, 2.
+    """
+
+    types = frame.collect_schema()
+    by: list[pl.Expr] = []
+    descending: list[bool] = []
+    nulls_last: list[bool] = []
+    for key in keys:
+        column = pl.col(key.column_key)
+        backwards = key.direction == "descending"
+        if types[key.column_key] == pl.String:
+            is_number = column.str.contains(semantics.NUMBER_IN_TEXT)
+            number = pl.when(is_number).then(column).cast(pl.Float64, strict=False)
+            by += [column.is_null(), number]
+            descending += [key.nulls == "first", backwards]
+            nulls_last += [True, not backwards]
+        by.append(column)
+        descending.append(backwards)
+        nulls_last.append(key.nulls == "last")
+    return frame.sort(
+        by=by,
+        descending=descending,
+        nulls_last=nulls_last,
+        maintain_order=semantics.SORT_IS_STABLE,
+    )
 
 
 # ------------------------------------------------------------------- filter
@@ -78,7 +104,7 @@ def _apply_sort(
         available,
         step_id=step.step_id,
     )
-    return frame.sort(**_sort_arguments(step.keys))
+    return sort_rows(frame, step.keys)
 
 
 register(Operation(kind="sort_rows", apply=_apply_sort))
@@ -103,7 +129,7 @@ def _apply_deduplicate(
         )
         # Sorting first makes "first" and "last" refer to the declared order
         # rather than to however the rows happened to arrive.
-        frame = frame.sort(**_sort_arguments(step.order_by))
+        frame = sort_rows(frame, step.order_by)
 
     # `keep="error"` is enforced by the guard below; the frame still has to
     # produce something, and keeping the first row is the harmless choice.
@@ -137,4 +163,4 @@ register(
 )
 
 
-__all__: list[str] = []
+__all__ = ["sort_rows"]

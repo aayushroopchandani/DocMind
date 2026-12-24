@@ -62,8 +62,13 @@ def _typed(token: str) -> tuple[CellType, str | float | bool | None]:
         return CellType.BOOLEAN, _BOOLEANS[lowered]
 
     # A leading zero or a plus sign means the text form is significant
-    # (postcodes, phone numbers, product codes) — keep it as text.
-    if text[0] == "+" or (len(text) > 1 and text[0] == "0" and text[1] != "."):
+    # (postcodes, phone numbers, product codes) — keep it as text. A long ID is text
+    # too, because a number only keeps its first 15 digits.
+    if (
+        text[0] == "+"
+        or (len(text) > 1 and text[0] == "0" and text[1] != ".")
+        or (len(text) > 15 and text.isdigit())
+    ):
         return CellType.STRING, text
 
     try:

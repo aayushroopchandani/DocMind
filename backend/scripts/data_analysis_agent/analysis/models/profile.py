@@ -7,7 +7,7 @@ from typing import Literal, Self
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
-DATASET_PROFILER_VERSION = "1.5.0"
+DATASET_PROFILER_VERSION = "1.6.0"
 
 
 class ProfiledDataType(str, Enum):
@@ -104,6 +104,21 @@ class StringColumnStatistics(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
 
+class OddCells(BaseModel):
+    """The cells that don't fit their column, such as "pending" among the sales.
+
+    A calculation counts them as empty cells. Everywhere else, they stay as they are.
+    """
+
+    count: int = Field(ge=1)
+    # Empty when the examples are private.
+    examples: tuple[str, ...] = Field(default=(), max_length=3)
+    # Where the first one stands in the sheet, such as C5. A PDF has no such place.
+    first_cell: str | None = Field(default=None, max_length=20)
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+
 class ColumnProfile(BaseModel):
     key: str = Field(min_length=1)
     label: str = Field(min_length=1)
@@ -120,6 +135,7 @@ class ColumnProfile(BaseModel):
     detected_unit: str | None = None
     type_confidence: float = Field(ge=0, le=1)
     parsing_warnings: tuple[str, ...] = ()
+    odd_cells: OddCells | None = None
     numeric_statistics: NumericColumnStatistics | None = None
     time_statistics: TimeColumnStatistics | None = None
     string_statistics: StringColumnStatistics | None = None

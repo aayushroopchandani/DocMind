@@ -18,8 +18,7 @@ from collections.abc import Mapping
 
 import polars as pl
 
-from ....models.plans import AggregateStep, PivotStep, UnpivotStep
-from .. import semantics
+from ....models.plans import AggregateStep, PivotStep, SortKey, UnpivotStep
 from ..schema import polars_dtype
 from .base import (
     Columns,
@@ -29,6 +28,7 @@ from .base import (
     require_columns,
 )
 from .columns import round_value
+from .rows import sort_rows
 
 
 _AGGREGATIONS = {
@@ -37,8 +37,8 @@ _AGGREGATIONS = {
     "sum": lambda column: column.sum(),
     "mean": lambda column: column.mean(),
     "median": lambda column: column.median(),
-    "minimum": lambda column: column.min(),
-    "maximum": lambda column: column.max(),
+    "min": lambda column: column.min(),
+    "max": lambda column: column.max(),
     "standard_deviation": lambda column: column.std(),
 }
 
@@ -96,11 +96,7 @@ def _apply_aggregate(
         return frame.select(metrics)
     grouped = frame.group_by(step.group_by, maintain_order=True).agg(metrics)
     # Group order must not depend on engine scheduling.
-    return grouped.sort(
-        by=list(step.group_by),
-        nulls_last=semantics.NULLS_SORT_LAST_DEFAULT,
-        maintain_order=semantics.SORT_IS_STABLE,
-    )
+    return sort_rows(grouped, [SortKey(column_key=key) for key in step.group_by])
 
 
 def _aggregate_guards(
@@ -209,19 +205,14 @@ def _apply_pivot(
     if missing:
         wide = wide.with_columns(missing)
     ordered = [*step.index_columns, *(_category_key(value) for value in categories)]
-    return (
-        wide.select(ordered)
-        .sort(
-            by=list(step.index_columns),
-            nulls_last=semantics.NULLS_SORT_LAST_DEFAULT,
-            maintain_order=semantics.SORT_IS_STABLE,
-        )
-        .with_columns(
-            [
-                pl.col(_category_key(value)).cast(value_dtype, strict=False)
-                for value in categories
-            ]
-        )
+    return sort_rows(
+        wide.select(ordered),
+        [SortKey(column_key=key) for key in step.index_columns],
+    ).with_columns(
+        [
+            pl.col(_category_key(value)).cast(value_dtype, strict=False)
+            for value in categories
+        ]
     )
 
 
