@@ -17,6 +17,7 @@ from pydantic import (
     field_validator,
     model_validator,
 )
+from pydantic.json_schema import SkipJsonSchema
 
 from .canonical import canonical_content
 from .datasets import DatasetSourceType
@@ -38,7 +39,7 @@ LEGACY_PLAN_VERSION = "1.0"
 # planning/type_system.py (currency and percentage never match a plain number).
 # 2.4.0 says when the data can't answer, that an empty table is an answer, and what
 # counts once: a total instead of its rows, copies of a row, a fixed amount per group.
-PLANNER_PROMPT_VERSION = "2.6.0"
+PLANNER_PROMPT_VERSION = "2.7.0"
 # 2.1.0 unifies the literal/compatibility rules onto planning/type_system.py and
 # adds the Phase 9.1.3 selective early-approval reasons.
 PLAN_VALIDATOR_VERSION = "2.1.0"
@@ -422,6 +423,25 @@ class SortRowsStep(PlanStepBase):
     stable: Literal[True] = True
 
 
+class TopRowsStep(PlanStepBase):
+    """Sort the rows and keep only the first ones, such as the 3 highest sales."""
+
+    kind: Literal["top_rows"] = "top_rows"
+    input_alias: str = Field(min_length=1, max_length=120)
+    # Empty for "the first 5 rows", which keeps the order of the table. It has no
+    # default, because a planner that forgets it would get the wrong rows without an
+    # error.
+    order_by: tuple[SortKey, ...] = Field(max_length=32)
+    limit: int = Field(ge=1, le=1_000_000)
+    # "last" is for "the last 5 rows".
+    take: Literal["first", "last"] = "first"
+    # Each group gets its own rows, as in "the best product in each region".
+    group_by: tuple[str, ...] = Field(default=(), max_length=32)
+    # The backend sets this, so the planner doesn't see it: two winners are both an
+    # answer, but a total would count them twice.
+    keep_ties: SkipJsonSchema[bool] = False
+
+
 class SelectColumnsStep(PlanStepBase):
     kind: Literal["select_columns"] = "select_columns"
     input_alias: str = Field(min_length=1, max_length=120)
@@ -786,6 +806,7 @@ PlanStep = Annotated[
     GenerateDatasetStep
     | FilterRowsStep
     | SortRowsStep
+    | TopRowsStep
     | SelectColumnsStep
     | RenameColumnsStep
     | FillMissingStep
@@ -1628,6 +1649,7 @@ __all__ = [
     "SelectColumnsStep",
     "SetPredicate",
     "SortRowsStep",
+    "TopRowsStep",
     "StatisticalTestStep",
     "StepProvenance",
     "step_input_aliases",

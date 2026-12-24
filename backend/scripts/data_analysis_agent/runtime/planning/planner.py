@@ -30,12 +30,12 @@ from .contracts import PlanValidationIssue
 PLANNER_SYSTEM_PROMPT = """You are a data-analysis execution planner. Produce a
 strict, typed plan proposal, never executable code or prose. Use only the supplied
 dataset aliases and stable column keys. Do not invent row counts that are unknown
-until execution. Keep simple filters, sorting, selection, renaming, missing-value
-fills, deduplication, aggregation, joins, pivoting and unpivoting on the native
-executor. This capability profile does not provide Python, charts, images, written
-answers, machine learning, statistical tests, or arbitrary formulas. Never propose
-those operations; explain their unavailability only when the requested work cannot be
-represented by the supplied output contract.
+until execution. Keep simple filters, sorting, top rows, selection, renaming,
+missing-value fills, deduplication, aggregation, joins, pivoting and unpivoting on the
+native executor. This capability profile does not provide Python, charts, images,
+written answers, machine learning, statistical tests, or arbitrary formulas. Never
+propose those operations; explain their unavailability only when the requested work
+cannot be represented by the supplied output contract.
 
 Plan Schema 2.0 has no free-form executable expressions. Build filter predicates and
 derived columns only from the closed expression AST in the output contract. Use
@@ -89,7 +89,15 @@ with the numbers behind it.
 
 A question about an amount in one part of the data, such as the sales in one region,
 asks for the total and not for the rows behind it. List rows only when the question
-asks for them. Never add up prices, rates or percentages.
+asks for them. Never add up rates or percentages. Add up prices only when the question
+asks for their total, such as the total price after a discount, and return that total.
+
+When the question asks for the highest, the lowest, the latest or a top 3, return only
+those rows and not the rest of the table. Use one top_rows step for that: it sorts by
+order_by and keeps the first rows, as many as limit says. With group_by, each group gets
+its own, such as the best product in each region. For the first or the last 5 rows of
+the table, leave order_by empty and set take. Use sort_rows only when every row belongs
+in the answer.
 
 A ratio per group, such as a profit margin per region, is one total divided by another.
 Aggregate both columns first and divide after that. The average of the rows' own ratios
@@ -448,6 +456,8 @@ def _model_context(context: PlanningContext) -> dict[str, object]:
             if column["odd_cells"] is None:
                 # Nearly every column, so this would only make the question longer.
                 del column["odd_cells"]
+            # The user gets a note about it, and a plan can't convert currencies.
+            del column["mixed_units"]
     return data
 
 

@@ -2,7 +2,8 @@
 
 Sales can hold a "pending", and room numbers a "Lobby". In a total, these words are
 empty cells. In a list or a group, they have to stay as the user wrote them. So the plan
-decides how such a column is read. This is P32 in docs/known-problems.md.
+decides how such a column is read. The same goes for a column with "$100" and "€200".
+These are P32 and P35 in docs/known-problems.md.
 """
 
 from __future__ import annotations
@@ -25,6 +26,7 @@ from ..models.plans import (
     PlanProposal,
     PlanStep,
     SortRowsStep,
+    TopRowsStep,
     compute_input_signature,
     step_input_aliases,
 )
@@ -46,8 +48,8 @@ def read_columns_as_used(
 ) -> PlanningContext:
     """Return the context with each column typed the way the plan uses it.
 
-    Only the columns with other words in them can change. They are text where the plan
-    works with that, which `count_problems` tells.
+    Only the columns with other words or several currencies can change. They are text
+    where the plan works with that, which `count_problems` tells.
     """
 
     types = {
@@ -59,7 +61,7 @@ def read_columns_as_used(
         (dataset.alias, column.key)
         for dataset in context.dataset_summaries
         for column in dataset.columns
-        if column.odd_cells is not None
+        if (column.odd_cells is not None or column.mixed_units is not None)
         and types[dataset.alias, column.key] not in LABEL_TYPES
     }
     if not mixed:
@@ -150,6 +152,9 @@ def _sorted_or_converted(
         }
         if isinstance(step, SortRowsStep):
             needed |= {units.get(key.column_key) for key in step.keys}
+        elif isinstance(step, TopRowsStep):
+            needed |= {units.get(key.column_key) for key in step.order_by}
+            grouped |= {units.get(key) for key in step.group_by}
         elif isinstance(step, AggregateStep):
             grouped |= {units.get(key) for key in step.group_by}
         elif isinstance(step, PivotStep):

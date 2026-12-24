@@ -1,12 +1,11 @@
 /**
  * Turning a published result sample into something renderable (Phase 9.9.1).
  *
- * The sample that arrives is deliberately small — capped server-side at twenty
- * rows and four hundred cells — and already redacted through the privacy
- * gateway. So there is no filtering or truncation to do here, only presentation:
- * join the sample's column keys to the schema so headers read as labels rather
- * than identifiers, format each value for its declared type, and say plainly
- * how much of the result is on screen.
+ * The sample that arrives is deliberately small, capped server-side at twenty
+ * rows and four hundred cells. So there is no filtering or truncation to do
+ * here, only presentation: join the sample's column keys to the schema so
+ * headers read as labels rather than identifiers, format each value for its
+ * declared type, and say plainly how much of the result is on screen.
  *
  * Kept out of the component so the formatting is testable on its own, and so
  * the component stays a renderer.
@@ -40,14 +39,12 @@ export interface PreviewColumn {
   unit: string | null;
   dataType: PlanDataType | null;
   align: PreviewAlignment;
-  /** The privacy gateway replaced this column's values before publication. */
-  redacted: boolean;
 }
 
 export interface PreviewCell {
   text: string;
   align: PreviewAlignment;
-  /** Empty or withheld: rendered dimmer than real data. */
+  /** Empty: rendered dimmer than real data. */
   muted: boolean;
 }
 
@@ -59,7 +56,6 @@ export interface PreviewTable {
   truncated: boolean;
   /** One line a reader can trust about how much they are looking at. */
   summary: string;
-  redactedColumnCount: number;
 }
 
 const NUMERIC_TYPES: ReadonlySet<PlanDataType> = new Set<PlanDataType>([
@@ -71,8 +67,6 @@ const NUMERIC_TYPES: ReadonlySet<PlanDataType> = new Set<PlanDataType>([
 
 /** Shown for a value that is absent, rather than an empty-looking cell. */
 const EMPTY = "—";
-
-const REDACTED = "[redacted]";
 
 function alignmentFor(dataType: PlanDataType | null): PreviewAlignment {
   return dataType !== null && NUMERIC_TYPES.has(dataType) ? "end" : "start";
@@ -92,7 +86,6 @@ function formatCell(
 ): PreviewCell {
   const { align } = column;
 
-  if (column.redacted) return { text: REDACTED, align, muted: true };
   if (value === null || value === undefined) return { text: EMPTY, align, muted: true };
 
   if (typeof value === "boolean") {
@@ -149,7 +142,6 @@ export function buildPreviewTable(
   schema: readonly PlanColumn[] = [],
 ): PreviewTable {
   const byKey = new Map(schema.map((column) => [column.key, column]));
-  const redacted = new Set(preview.redacted_column_keys);
 
   const columns: PreviewColumn[] = preview.columns.map((key) => {
     const declared = byKey.get(key);
@@ -160,7 +152,6 @@ export function buildPreviewTable(
       unit: declared?.unit ?? null,
       dataType,
       align: alignmentFor(dataType),
-      redacted: redacted.has(key),
     };
   });
 
@@ -178,7 +169,6 @@ export function buildPreviewTable(
     totalRows: preview.row_count,
     truncated: preview.truncated,
     summary: describe(preview.preview_row_count, preview.row_count, preview.truncated),
-    redactedColumnCount: columns.filter((column) => column.redacted).length,
   };
 }
 

@@ -78,6 +78,8 @@ class ExecutionOutcome:
     content_hash: str | None = None
     output_bytes: int = 0
     step_metrics: tuple[StepMetrics, ...] = ()
+    # Rows that a top 3 left out, although they are equal to number 3.
+    tied_rows: int = 0
     duration_ms: float = 0.0
     failure_code: ExecutionFailureCode | None = None
     failure_message: str | None = None
@@ -351,6 +353,7 @@ class NativeExecutionService:
             row_count=execution.metrics.output_rows,
             content_hash=execution.result_content_hash,
             output_bytes=execution.metrics.output_bytes,
+            tied_rows=execution.metrics.tied_rows,
             duration_ms=execution.metrics.duration_ms,
             execution_id=execution.execution_id,
             artifacts=execution.artifacts,
@@ -372,6 +375,7 @@ class NativeExecutionService:
             content_hash=result.content_hash,
             output_bytes=result.output_bytes,
             step_metrics=result.step_metrics,
+            tied_rows=sum(step.tied_rows for step in result.step_metrics),
             duration_ms=result.duration_ms,
             failure_code=result.failure_code,
             failure_message=result.failure_message,

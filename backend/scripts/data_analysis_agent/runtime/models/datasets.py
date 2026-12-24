@@ -93,6 +93,17 @@ class UnclearDate(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
 
+class UnclearNumber(BaseModel):
+    """A number that can mean two things, such as 1.200, and what it was read as."""
+
+    written: str = Field(min_length=1, max_length=60)
+    cell: str = Field(min_length=2, max_length=20)
+    read_as: str = Field(min_length=1, max_length=60)
+    other: str = Field(min_length=1, max_length=60)
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
 class SpreadsheetRangeLocator(BaseModel):
     source_type: Literal[DatasetSourceType.SPREADSHEET_RANGE] = (
         DatasetSourceType.SPREADSHEET_RANGE
@@ -112,6 +123,7 @@ class SpreadsheetRangeLocator(BaseModel):
     # Rows below an empty row that may belong to the table above them.
     may_belong_above: bool = False
     unclear_date: UnclearDate | None = None
+    unclear_number: UnclearNumber | None = None
     # The rows of the sheet that the table holds, as pairs of a first and a last row.
     row_blocks: tuple[tuple[int, int], ...] = Field(default=(), max_length=200)
 
@@ -413,6 +425,7 @@ __all__ = [
     "SpreadsheetRangeLocator",
     "TabularDataset",
     "UnclearDate",
+    "UnclearNumber",
     "UploadedFileLocator",
     "tabular_source_version",
 ]

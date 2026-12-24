@@ -33,6 +33,7 @@ NATIVE_SUPPORTED_OPERATIONS: frozenset[str] = frozenset(
     {
         "filter_rows",
         "sort_rows",
+        "top_rows",
         "deduplicate",
         "select_columns",
         "rename_columns",
@@ -129,6 +130,8 @@ class StepMetrics(BaseModel):
     input_rows: int = Field(ge=0)
     output_rows: int = Field(ge=0)
     output_columns: int = Field(ge=0)
+    # Rows that a top 3 left out, although they are equal to number 3.
+    tied_rows: int = Field(default=0, ge=0)
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 

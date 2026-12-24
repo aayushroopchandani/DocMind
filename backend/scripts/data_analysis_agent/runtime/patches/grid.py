@@ -79,6 +79,10 @@ def value_cell(value: object, column: PlanColumn) -> CellState:
             cell_type=WorkbookCellType.DATE,
             number_format=number_format or "yyyy-mm-dd",
         )
+    is_number = isinstance(value, (int, float, Decimal))
+    if is_number and column.data_type == PlanDataType.PERCENTAGE:
+        # The agent counts 20% as 20, but a cell that shows 20% holds 0.2.
+        value = Decimal(str(value)) / 100
     if isinstance(value, Decimal):
         return CellState(
             value=float(value),

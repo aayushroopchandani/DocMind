@@ -49,10 +49,9 @@ export async function getRunExecution(
 /**
  * Fetch the bounded sample of this run's result, or `null` if there is none.
  *
- * The sample was bounded and redacted when the result was published, so what
- * arrives here is already safe to render. Call it once a
- * `getRunExecution` result reports `has_result`; calling earlier is not an
- * error, it just returns `null`.
+ * The sample was bounded when the result was published, so all of it can be
+ * rendered. Call it once a `getRunExecution` result reports `has_result`;
+ * calling earlier is not an error, it just returns `null`.
  */
 export async function getRunExecutionPreview(
   runId: string,

@@ -246,6 +246,20 @@ class PreviewTests(unittest.TestCase):
 
         self.assertTrue(preview["rows"][0]["label"].startswith("'"))
 
+    def test_a_preview_shows_the_users_own_data(self) -> None:
+        """P38: order numbers, phone numbers and emails used to read "[redacted]"."""
+
+        rows = [
+            {"order_id": "A-17", "phone": "+49 170 1234567", "email": "ana@test.org"},
+            {"order_id": "B-4", "phone": "+1 (555) 123-4567", "email": "-"},
+            {"order_id": "00123", "phone": "0170/1234567", "email": None},
+        ]
+        columns = tuple(column(key, PlanDataType.STRING) for key in rows[0])
+
+        preview = build_preview(pl.DataFrame(rows), columns)
+
+        self.assertEqual(preview["rows"], rows)
+
 
 # ------------------------------------------------------- 9.8 durable records
 

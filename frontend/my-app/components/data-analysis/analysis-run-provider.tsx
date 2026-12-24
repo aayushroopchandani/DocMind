@@ -59,7 +59,7 @@ interface AnalysisRunsValue {
   executionProgress: ExecutionProgress;
   /** The durable record, fetched once the run has one. */
   execution: ExecutionView | null;
-  /** The bounded, redacted sample, fetched once a result is published. */
+  /** The bounded sample, fetched once a result is published. */
   executionPreview: ExecutionPreviewResponse | null;
   events: AnalysisRunEvent[];
   history: AnalysisRun[];

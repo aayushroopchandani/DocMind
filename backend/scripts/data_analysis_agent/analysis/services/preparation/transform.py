@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from scripts.data_analysis_agent.runtime.models.datasets import TabularDataset
+from scripts.data_analysis_agent.written_numbers import read_number
 
 from ...models import (
     DatasetProfile,
@@ -20,7 +21,6 @@ from ..profiling.inference import (
     is_missing,
     normalize_text,
     parse_period,
-    read_number,
 )
 from ..profiling.rules import TOTAL_RE
 from ..profiling.shape import (
@@ -28,8 +28,9 @@ from ..profiling.shape import (
     is_blank_row,
     is_footnote_row,
     is_repeated_header_row,
+    table_unit,
 )
-from ..units import resolved_row_unit, table_unit_hint
+from ..units import resolved_row_unit
 from .recipe import CleaningRecipe
 
 
@@ -87,8 +88,8 @@ class TransformOutput:
     validation_checks: tuple[str, ...]
 
 
-def _canonical_decimal(value: Any) -> str | None:
-    number = read_number(value)
+def _canonical_decimal(value: Any, *, unit: str | None) -> str | None:
+    number = read_number(value, unit=unit)
     if number is None:
         return None
     rendered = format(number, "f")
@@ -195,10 +196,7 @@ class DeterministicDatasetTransformer:
             raise ValueError("source column keys are not unique")
         profiles_by_key = {item.key: item for item in profile.columns}
         columns_by_key = {item.key: item for item in table.columns}
-        inferred_table_unit = table_unit_hint(
-            table.title,
-            *(column.label for column in table.columns),
-        )
+        inferred_table_unit = table_unit(table)
         retained: list[tuple[int, dict[str, Any], str]] = []
         excluded: list[ExcludedSourceRow] = []
         footnotes: list[SeparatedFootnote] = []
@@ -297,8 +295,9 @@ class DeterministicDatasetTransformer:
                 ] += 1
                 return None
             column_profile = profiles_by_key[key]
-            if column_profile.odd_cells is not None:
-                # The plan decides whether "pending" is an empty cell or a word.
+            if column_profile.depends_on_plan:
+                # The plan decides whether "pending" is an empty cell or a word, and
+                # whether "€5" is a number or a price.
                 return normalize_text(value) if isinstance(value, str) else value
             if (
                 column_profile.inferred_type in _NUMERIC_TYPES
@@ -307,7 +306,7 @@ class DeterministicDatasetTransformer:
                     and column_profile.declared_type == "number"
                 )
             ):
-                parsed = _canonical_decimal(value)
+                parsed = _canonical_decimal(value, unit=column_profile.detected_unit)
                 if parsed is None:
                     numeric_failures += 1
                     return normalize_text(value)

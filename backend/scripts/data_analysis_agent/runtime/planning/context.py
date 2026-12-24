@@ -15,6 +15,7 @@ from scripts.data_analysis_agent.analysis.models.preparation import (
 from scripts.data_analysis_agent.analysis.models.profile import (
     ColumnProfile,
     DatasetProfiles,
+    MixedUnits,
     OddCells,
 )
 from scripts.data_analysis_agent.analysis.models.requirements import (
@@ -94,6 +95,7 @@ class PlanningColumnSummary(BaseModel):
     earliest: str | None = Field(default=None, max_length=40)
     latest: str | None = Field(default=None, max_length=40)
     odd_cells: OddCells | None = None
+    mixed_units: MixedUnits | None = None
     privacy_classification: DataSensitivity = DataSensitivity.NONE
 
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -336,11 +338,11 @@ class PlanningContextBuilder:
             columns = getattr(profile, "columns", ())
             for column in columns:
                 profile_columns.setdefault(column.key, column)
-        odd_cells = {column.key: column.odd_cells for column in normalized.columns}
+        normalized_columns = {column.key: column for column in normalized.columns}
         column_summaries: list[PlanningColumnSummary] = []
         for column in input_dataset.columns:
             profile = profile_columns.get(column.key)
-            odd = odd_cells.get(column.key)
+            odd = normalized_columns[column.key].odd_cells
             numeric = profile.numeric_statistics if profile is not None else None
             examples = profile.example_values if profile is not None else ()
             earliest = latest = None
@@ -400,6 +402,7 @@ class PlanningContextBuilder:
                     earliest=earliest if privacy.examples else None,
                     latest=latest if privacy.examples else None,
                     odd_cells=odd,
+                    mixed_units=normalized_columns[column.key].mixed_units,
                     privacy_classification=privacy.classification,
                 )
             )

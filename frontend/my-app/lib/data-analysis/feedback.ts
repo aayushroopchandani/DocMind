@@ -1,6 +1,7 @@
 import { toast } from "sonner";
 import { MAX_PDF_UPLOAD_BATCH } from "@/lib/data-analysis/constants";
 import type { RejectedPdfFile } from "@/lib/data-analysis/pdf/pdf-types";
+import type { DocumentConversionWarning } from "@/lib/data-analysis/sheet/workbook-document";
 
 /**
  * Honest "not wired up yet" feedback for controls that must be visible now
@@ -86,15 +87,26 @@ export function notifySpreadsheetImported(
  * loss, and the user cannot tell it was expected.
  */
 export function notifyImportWarnings(
-  warnings: readonly { message: string; sheet?: string | null }[],
+  warnings: readonly DocumentConversionWarning[],
 ): void {
-  if (warnings.length === 0) return;
+  const unclear = warnings.filter((item) => item.code === "unclear_numbers");
+  if (unclear.length > 0) {
+    // 1.200 is in the sheet as 1200 now, so nothing there shows that it was a guess.
+    // This stays until the user closes it.
+    toast.warning("Check the numbers in this file.", {
+      description: unclear.map((item) => item.message).join("\n"),
+      duration: Infinity,
+      closeButton: true,
+    });
+  }
+  const lost = warnings.filter((item) => item.code !== "unclear_numbers");
+  if (lost.length === 0) return;
   toast.warning(
-    warnings.length === 1
+    lost.length === 1
       ? "One thing did not come across."
-      : `${warnings.length} things did not come across.`,
+      : `${lost.length} things did not come across.`,
     {
-      description: warnings
+      description: lost
         .slice(0, 4)
         .map((item) => (item.sheet ? `${item.sheet}: ${item.message}` : item.message))
         .join("\n"),

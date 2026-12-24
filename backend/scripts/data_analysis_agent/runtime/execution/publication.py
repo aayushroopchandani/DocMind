@@ -26,7 +26,6 @@ from ..models.executions import (
     ResultArtifacts,
 )
 from ..models.plans import AnalysisPlan, PlanAssertion
-from ..models.privacy import AnalysisPrivacyMode
 from ..repositories.executions import (
     ExecutionFencedError,
     ExecutionRepository,
@@ -79,11 +78,9 @@ class ResultPublisher:
         *,
         repository: ExecutionRepository,
         store: ArtifactBlobStore,
-        privacy_mode: AnalysisPrivacyMode = AnalysisPrivacyMode.STANDARD,
     ) -> None:
         self._repository = repository
         self._store = store
-        self._privacy_mode = privacy_mode
 
     async def reserve(
         self,
@@ -207,11 +204,7 @@ class ResultPublisher:
                     result_columns=columns,
                     step_metrics=result.step_metrics,
                 ),
-                preview=build_preview(
-                    frame,
-                    columns,
-                    privacy_mode=self._privacy_mode,
-                ),
+                preview=build_preview(frame, columns),
             )
         except ResultPublicationError as error:
             return await self._fail(execution, error.code, error.message)
@@ -320,6 +313,7 @@ def _metrics(
         output_bytes=output_bytes,
         stages_completed=len(result.step_metrics),
         duration_ms=result.duration_ms,
+        tied_rows=sum(step.tied_rows for step in result.step_metrics),
     )
 
 

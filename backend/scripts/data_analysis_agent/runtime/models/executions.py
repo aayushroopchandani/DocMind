@@ -139,6 +139,7 @@ class ExecutionMetrics(BaseModel):
     stages_completed: int = Field(default=0, ge=0)
     stages_reused: int = Field(default=0, ge=0)
     duration_ms: float = Field(default=0, ge=0)
+    tied_rows: int = Field(default=0, ge=0)
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 

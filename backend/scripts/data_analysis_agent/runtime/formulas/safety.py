@@ -91,6 +91,7 @@ ALLOWED_FUNCTIONS: frozenset[str] = frozenset(
 )
 
 _FUNCTION_TOKEN = re.compile(r"([A-Za-z][A-Za-z0-9._]*)\s*\(")
+_OTHER_PROGRAM_OR_SHEET = re.compile(r"[|!]")
 _EXTERNAL_REFERENCE = re.compile(r"\[[^\]]+\]|'[^']*\.xlsx?'|https?://", re.IGNORECASE)
 
 _INJECTION_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
@@ -115,6 +116,20 @@ def neutralize_text(value: str) -> str:
     """
 
     return f"'{value}" if is_injection_risk(value) else value
+
+
+def as_shown_text(value: str) -> str:
+    """Return `value` for a table that people only look at.
+
+    The apostrophe is visible there, so "+49 170 1234567" and "-" stay as they are. It
+    only stands before text that would do something as a formula, in case the table ends
+    up in a spreadsheet.
+    """
+
+    can_run = value.startswith("=") or any(
+        pattern.search(value) for pattern in (_FUNCTION_TOKEN, _OTHER_PROGRAM_OR_SHEET)
+    )
+    return neutralize_text(value) if can_run else value
 
 
 def strip_string_literals(formula: str) -> str:
@@ -195,6 +210,7 @@ __all__ = [
     "MAX_FORMULA_LENGTH",
     "MAX_FORMULA_REFERENCES",
     "FormulaSafetyError",
+    "as_shown_text",
     "audit_compiled_formula",
     "strip_string_literals",
     "is_injection_risk",

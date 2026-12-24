@@ -245,6 +245,79 @@ class CsvReaderTests(unittest.TestCase):
         document = read_csv(b"a;b;c\n1;2;3\n", name="euro.csv")
         self.assertEqual(document.sheets[0].column_count, 3)
 
+    def _numbers(self, *lines: str) -> tuple[list[object], list[str]]:
+        """Return the last column of a file without its name, and the warnings."""
+
+        document = read_csv("\n".join(lines).encode(), name="numbers.csv")
+        (sheet,) = document.sheets
+        return (
+            [
+                cell.value
+                for cell in sheet.cells
+                if cell.column == sheet.column_count - 1 and cell.row
+            ],
+            [warning.message for warning in document.warnings],
+        )
+
+    def test_a_decimal_comma_shows_what_the_points_mean(self) -> None:
+        """P36: 1.200 became 1.2 while 1.300,50 in the same column was 1300.5."""
+
+        for lines, numbers in (
+            (("Region;Sales", "N;1.200", "S;1.300,50", "E;950"), [1200, 1300.5, 950]),
+            # Google Sheets in Germany puts commas between the columns.
+            (("Region,Sales", "N,1.200", 'S,"-12,5"', "E,950"), [1200, -12.5, 950]),
+            (("Region,Sales", "N,1.200", "S,1.234.567"), [1200, 1_234_567]),
+            (("Region;Sales", "N;1 200,50", "S;12 500"), [1200.5, 12_500]),
+            (("Region;Weight", "N;1,250", "S;0,500"), [1.25, 0.5]),
+            # The price shows it for the amount too.
+            (("Price;Amount", "12,50;1.200", "8,00;950"), [1200, 950]),
+            (("Region;Sales", "N;1.200 €", "S;1.300,50 €"), ["1200 €", "1.300,50 €"]),
+        ):
+            with self.subTest(lines):
+                self.assertEqual(self._numbers(*lines), (numbers, []))
+
+    def test_english_numbers_and_codes_stay_the_same(self) -> None:
+        for lines, values in (
+            (("Item,Weight", "A,1.250", "B,12.5"), [1.25, 12.5]),
+            (("Item,Weight", "A,1.250", "B,0.950"), [1.25, 0.95]),
+            (("Item,Sales", 'A,"1,200"', 'B,"1,300.50"'), ["1,200", "1,300.50"]),
+            (("Item,Sales", 'A,"1,200"', "B,950"), ["1,200", 950]),
+            (("Price;Zip", "12,50;01067", "8,00;007"), ["01067", "007"]),
+            (("Price;Article", "12,50;402.861.200"), ["402.861.200"]),
+            (("Price;Address", "12,50;192.168.100.101"), ["192.168.100.101"]),
+            (("Price;Day", "12,50;01.05.2025"), ["01.05.2025"]),
+        ):
+            with self.subTest(lines):
+                self.assertEqual(self._numbers(*lines), (values, []))
+
+    def test_the_user_hears_about_a_guess(self) -> None:
+        """P36: nothing in these files shows what the sign means."""
+
+        for lines, numbers, (text, read_as, other) in (
+            (("A;B", "x;1.200", "y;3.500"), [1200, 3500], ("1.200", "1200", "1.2")),
+            (("A;B", "x;1,250", "y;3,500"), [1.25, 3.5], ("1,250", "1.25", "1250")),
+            # 1.2 needs no zeros, so next to 950 it's probably 1200.
+            (("A,B", "x,1.200", "y,950"), [1200, 950], ("1.200", "1200", "1.2")),
+            (("A,B", "x,1.250", "y,3.500"), [1.25, 3.5], ("1.250", "1.25", "1250")),
+        ):
+            with self.subTest(lines):
+                message = (
+                    f'"{text}" in B2 can mean {read_as} or {other}. It was read as '
+                    f"{read_as}. If that's wrong, write your numbers like {other} and "
+                    "import the file again."
+                )
+                self.assertEqual(self._numbers(*lines), (numbers, [message]))
+
+    def test_an_article_number_in_another_column_shows_nothing(self) -> None:
+        numbers, warnings = self._numbers(
+            "Article,Weight",
+            "402.861.200,1.250",
+            "402.861.201,3.500",
+        )
+
+        self.assertEqual(numbers, [1.25, 3.5])
+        self.assertEqual(len(warnings), 1)
+
     def test_strips_a_utf8_byte_order_mark(self) -> None:
         document = read_csv("﻿name,qty\n".encode("utf-8"), name="bom.csv")
         self.assertEqual(_cell_at(document.sheets[0], 0, 0).value, "name")

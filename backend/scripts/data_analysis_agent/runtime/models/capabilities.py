@@ -16,6 +16,7 @@ NATIVE_SPREADSHEET_OPERATIONS = (
     "generate_dataset",
     "filter_rows",
     "sort_rows",
+    "top_rows",
     "select_columns",
     "rename_columns",
     "fill_missing",

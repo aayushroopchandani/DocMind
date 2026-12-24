@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo } from "react";
-import { EyeOff, Table2 } from "lucide-react";
+import { Table2 } from "lucide-react";
 import type { ExecutionPreviewResponse } from "@/lib/data-analysis/execution/execution-types";
 import type { PlanColumn } from "@/lib/data-analysis/execution/execution-types";
 import {
@@ -11,13 +11,12 @@ import {
 import { cn } from "@/lib/utils";
 
 /**
- * The published result, as far as it is safe to show.
+ * The first rows of the published result.
  *
- * The sample is bounded server-side at twenty rows and four hundred cells and
- * was redacted through the privacy gateway before it was stored, so this
- * renders all of it without virtualising — there is nothing here large enough
- * to need it. Wide results scroll inside their own container so the analyst
- * panel never scrolls sideways.
+ * The sample is bounded server-side at twenty rows and four hundred cells, so
+ * this renders all of it without virtualising — there is nothing here large
+ * enough to need it. Wide results scroll inside their own container so the
+ * analyst panel never scrolls sideways.
  */
 
 interface Props {
@@ -70,15 +69,7 @@ export function ResultPreviewTable({ preview, schema = [] }: Props) {
                     column.align === "end" ? "text-right" : "text-left",
                   )}
                 >
-                  <span className="inline-flex items-center gap-1">
-                    {columnHeading(column)}
-                    {column.redacted ? (
-                      <EyeOff
-                        className="size-3 shrink-0"
-                        aria-label="Values withheld by the privacy mode"
-                      />
-                    ) : null}
-                  </span>
+                  {columnHeading(column)}
                 </th>
               ))}
             </tr>
@@ -108,15 +99,6 @@ export function ResultPreviewTable({ preview, schema = [] }: Props) {
           </tbody>
         </table>
       </div>
-
-      {table.redactedColumnCount > 0 ? (
-        <p className="flex items-center gap-1.5 border-t border-border px-3 py-1.5 text-[11px] text-muted-foreground">
-          <EyeOff className="size-3 shrink-0" />
-          {table.redactedColumnCount}{" "}
-          {table.redactedColumnCount === 1 ? "column is" : "columns are"}{" "}
-          withheld by the workspace privacy mode.
-        </p>
-      ) : null}
     </div>
   );
 }

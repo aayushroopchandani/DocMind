@@ -8,12 +8,14 @@ from scripts.data_analysis_agent.runtime.models.datasets import (
     SpreadsheetRangeLocator,
     TabularDataset,
 )
+from scripts.data_analysis_agent.written_numbers import CURRENCIES
 
 from ...models import (
     DATASET_PROFILER_VERSION,
     ColumnProfile,
     DatasetProfile,
     HydratedDatasetReference,
+    MixedUnits,
     OddCells,
     ProfiledDataType,
     SemanticRole,
@@ -21,7 +23,13 @@ from ...models import (
 )
 from .inference import ValueObservation, detect_unit, observe_value
 from .rules import ID_LABEL_RE, METRIC_LABEL_RE, NUMERIC_TYPES, TEMPORAL_TYPES
-from .shape import analyze_rows, every_row_counts, infer_orientation, score_quality
+from .shape import (
+    analyze_rows,
+    every_row_counts,
+    infer_orientation,
+    score_quality,
+    table_unit,
+)
 from .statistics import (
     declared_type_matches,
     fits_type,
@@ -32,7 +40,7 @@ from .statistics import (
     string_statistics,
     time_statistics,
 )
-from ..units import resolved_column_unit, table_unit_hint
+from ..units import resolved_column_unit, unit_signature
 
 
 _TIME_DIMENSION_LABEL_RE = re.compile(
@@ -85,30 +93,77 @@ def _odd_cells(
     if not odd:
         return None
     first_row, _ = odd[0]
-    locator = getattr(table, "locator", None)
     return OddCells(
         count=len(odd),
         examples=tuple(dict.fromkeys(item.display[:240] for _, item in odd))[:3],
-        first_cell=(
-            locator.cell(row_index=first_row, column_index=column.source_index)
-            if isinstance(locator, SpreadsheetRangeLocator)
-            and column.source_index is not None
-            else None
-        ),
+        first_cell=_cell(column, table, first_row),
     )
+
+
+def _mixed_units(
+    column: DatasetColumn,
+    table: TabularDataset,
+    found: Sequence[tuple[int, ValueObservation]],
+) -> MixedUnits | None:
+    """Look for two cells that can't be added up, such as "$100" and "€200"."""
+
+    # In a column called "Sales ($)", a plain 100 is in dollars too.
+    in_name = unit_signature(detect_unit(column.label) or column.unit).family
+    usual = in_name if in_name in CURRENCIES else None
+    first: dict[str | None, tuple[int, ValueObservation]] = {}
+    for index, item in found:
+        # 0 is the same in every currency.
+        if item.numeric:
+            first.setdefault(item.unit or usual, (index, item))
+    currencies = [unit for unit in first if unit in CURRENCIES]
+    if len(currencies) > 1:
+        kind, pair = "currencies", currencies[:2]
+    elif "percent" in first and len(first) > 1:
+        other = next(unit for unit in first if unit != "percent")
+        kind, pair = "percentages", ["percent", other]
+    else:
+        return None
+    (_, one), (row, another) = (first[unit] for unit in pair)
+    return MixedUnits(
+        kind=kind,
+        examples=(one.display[:240], another.display[:240]),
+        numbers=(one.numeric, another.numeric),
+        cell=_cell(column, table, row),
+    )
+
+
+def _cell(column: DatasetColumn, table: TabularDataset, row: int) -> str | None:
+    """Return where a value stands in the sheet, such as C5."""
+
+    locator = getattr(table, "locator", None)
+    if not isinstance(locator, SpreadsheetRangeLocator) or column.source_index is None:
+        return None
+    return locator.cell(row_index=row, column_index=column.source_index)
 
 
 def _column_profile(
     column: DatasetColumn,
     table: TabularDataset,
     *,
-    table_unit: str | None,
+    unit_of_table: str | None,
     layout_rows: Collection[int],
 ) -> ColumnProfile:
+    named_unit = resolved_column_unit(
+        declared=column.unit,
+        detected=detect_unit(column.label),
+        table_hint=unit_of_table,
+        is_measure=True,
+    )
     found = [
         (index, observation)
         for index, row in enumerate(table.rows)
-        if (observation := observe_value(row.get(column.key), label=column.label))
+        if (
+            observation := observe_value(
+                row.get(column.key),
+                label=column.label,
+                unit=named_unit,
+            )
+        )
         is not None
     ]
     observations = [observation for _, observation in found]
@@ -161,13 +216,16 @@ def _column_profile(
         string_profile=string_profile,
         temporal_share=temporal_share,
     )
+    mixed_units = _mixed_units(
+        column,
+        table,
+        [(index, item) for index, item in found if index not in layout_rows],
+    )
     detected_unit = resolved_column_unit(
         declared=column.unit,
-        detected=detect_unit(
-            column.label,
-            *(item.display for item in observations[:5]),
-        ),
-        table_hint=table_unit,
+        # Not the "million" in "5 million", because that is part of the number.
+        detected=detect_unit(column.label, *(item.unit for item in observations[:5])),
+        table_hint=unit_of_table,
         is_measure=(
             role == SemanticRole.METRIC
             or (
@@ -194,7 +252,12 @@ def _column_profile(
         unique_count=unique_count,
         cardinality_ratio=rounded(cardinality_ratio),
         example_values=tuple(examples.values()),
-        detected_unit=detected_unit,
+        # Neither dollars nor euros, but still "million" if the name says so.
+        detected_unit=(
+            detected_unit
+            if mixed_units is None
+            else unit_signature(named_unit).scale
+        ),
         type_confidence=rounded(confidence),
         parsing_warnings=tuple(parsing_warnings),
         odd_cells=_odd_cells(
@@ -206,6 +269,7 @@ def _column_profile(
                 if not fits_type(item, inferred) and index not in layout_rows
             ],
         ),
+        mixed_units=mixed_units,
         numeric_statistics=numeric_statistics(numeric_values),
         time_statistics=time_statistics(observations),
         string_statistics=string_profile,
@@ -222,16 +286,13 @@ class DeterministicDatasetProfiler:
         dataset: HydratedDatasetReference,
         table: TabularDataset,
     ) -> DatasetProfile:
-        inferred_table_unit = table_unit_hint(
-            table.title,
-            *(column.label for column in table.columns),
-        )
+        inferred_table_unit = table_unit(table)
         row_features = analyze_rows(table)
         columns = tuple(
             _column_profile(
                 column,
                 table,
-                table_unit=inferred_table_unit,
+                unit_of_table=inferred_table_unit,
                 layout_rows=row_features.layout_rows,
             )
             for column in table.columns

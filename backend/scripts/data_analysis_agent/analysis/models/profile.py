@@ -7,7 +7,7 @@ from typing import Literal, Self
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
-DATASET_PROFILER_VERSION = "1.6.0"
+DATASET_PROFILER_VERSION = "1.7.0"
 
 
 class ProfiledDataType(str, Enum):
@@ -119,6 +119,23 @@ class OddCells(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
 
+class MixedUnits(BaseModel):
+    """Two cells of a column that can't be added up, such as "$100" and "€200".
+
+    A calculation uses their numbers as they are, because the agent knows no exchange
+    rates. Everywhere else, the cells stay as they are.
+    """
+
+    kind: Literal["currencies", "percentages"]
+    # The cells as the user wrote them, and the numbers that a calculation uses.
+    examples: tuple[str, str]
+    numbers: tuple[float, float]
+    # Where the second one stands in the sheet, such as C5. A PDF has no such place.
+    cell: str | None = Field(default=None, max_length=20)
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+
 class ColumnProfile(BaseModel):
     key: str = Field(min_length=1)
     label: str = Field(min_length=1)
@@ -136,11 +153,18 @@ class ColumnProfile(BaseModel):
     type_confidence: float = Field(ge=0, le=1)
     parsing_warnings: tuple[str, ...] = ()
     odd_cells: OddCells | None = None
+    mixed_units: MixedUnits | None = None
     numeric_statistics: NumericColumnStatistics | None = None
     time_statistics: TimeColumnStatistics | None = None
     string_statistics: StringColumnStatistics | None = None
 
     model_config = ConfigDict(frozen=True, extra="forbid")
+
+    @property
+    def depends_on_plan(self) -> bool:
+        """Whether a calculation reads this column in another way than a list does."""
+
+        return self.odd_cells is not None or self.mixed_units is not None
 
     @model_validator(mode="after")
     def validate_counts(self) -> Self:

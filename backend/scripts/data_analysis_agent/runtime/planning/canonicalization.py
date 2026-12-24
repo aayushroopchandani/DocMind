@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 from scripts.data_analysis_agent.analysis.models.profile import ProfiledDataType
 from scripts.data_analysis_agent.analysis.services.profiling.inference import (
     observe_value,
@@ -28,6 +30,7 @@ from ..models.plans import (
     SortRowsStep,
     StepProvenance,
     StatisticalTestStep,
+    TopRowsStep,
     TrainModelStep,
     UnpivotStep,
     WorkbookWriteIntent,
@@ -56,6 +59,7 @@ from .type_system import NUMERIC_TYPES
 _SCHEMA_PRESERVING_STEPS = (
     FilterRowsStep,
     SortRowsStep,
+    TopRowsStep,
     FillMissingStep,
     DeduplicateStep,
 )
@@ -91,8 +95,10 @@ def canonicalize_proposal(
     seen_step_ids: set[str] = set()
     steps: list[PlanStep] = []
 
-    for proposed_step in proposal.steps:
+    for index, proposed_step in enumerate(proposal.steps):
         step = proposed_step
+        if isinstance(step, TopRowsStep):
+            step = _with_ranking(step, steps, later_steps=proposal.steps[index + 1 :])
         if isinstance(step, ComposeResponseStep) and not step.input_aliases:
             step = step.model_copy(
                 update={
@@ -175,6 +181,36 @@ def canonicalize_proposal(
     )
 
 
+def _with_ranking(
+    step: TopRowsStep,
+    earlier_steps: Sequence[PlanStep],
+    *,
+    later_steps: Sequence[PlanStep],
+) -> TopRowsStep:
+    """Tell a top 3 what its rows are sorted by, and what to do with equal winners."""
+
+    order_by = step.order_by
+    for earlier in earlier_steps:
+        # Models sometimes sort in a step of its own, and equal rows show only here.
+        if (
+            not order_by
+            and isinstance(earlier, SortRowsStep)
+            and earlier.output_alias == step.input_alias
+        ):
+            order_by = earlier.keys
+    return step.model_copy(
+        update={
+            "order_by": order_by,
+            # Two regions with the highest sales are both the answer, but a total of
+            # these rows would count the amount twice.
+            "keep_ties": step.limit == 1
+            and not any(
+                isinstance(later, (AggregateStep, PivotStep)) for later in later_steps
+            ),
+        }
+    )
+
+
 def _canonical_column_references(
     step: PlanStep,
     schemas: dict[str, tuple[PlanColumn, ...]],
@@ -207,6 +243,26 @@ def _canonical_column_references(
                     )
                     for key in step.keys
                 )
+            }
+        )
+    if isinstance(step, TopRowsStep):
+        schema = schemas.get(step.input_alias, ())
+        return step.model_copy(
+            update={
+                "order_by": tuple(
+                    key.model_copy(
+                        update={
+                            "column_key": _resolve_column_key(
+                                key.column_key,
+                                schema,
+                            )
+                        }
+                    )
+                    for key in step.order_by
+                ),
+                "group_by": tuple(
+                    _resolve_column_key(key, schema) for key in step.group_by
+                ),
             }
         )
     if isinstance(step, SelectColumnsStep):
@@ -514,6 +570,8 @@ def _maximum_output_rows(
         return known[0] * len(step.value_columns)
     if isinstance(step, ComposeResponseStep):
         return max(known, default=0)
+    if isinstance(step, TopRowsStep) and not (step.group_by or step.keep_ties):
+        return min(step.limit, known[0])
     return known[0]
 
 

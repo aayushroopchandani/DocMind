@@ -17,10 +17,10 @@ from __future__ import annotations
 from typing import Final
 
 
-NATIVE_SEMANTICS_VERSION: Final = "2.2"
+NATIVE_SEMANTICS_VERSION: Final = "2.3"
 """2.0 widened the policy from five operations to the full native set. 2.1 counts the
 days of a date like a spreadsheet, and reads labels such as `2025-02` as dates. 2.2
-sorts numbers in a text column by their value."""
+sorts numbers in a text column by their value. 2.3 adds top rows."""
 
 
 # ---------------------------------------------------------------- global scope
@@ -82,6 +82,10 @@ ROW_ORDER_IS_INPUT_ORDER: Final = True
 keep-last, group ordering — resolves it by position in the input table. Polars'
 `maintain_order=True` provides this without a materialized ordinal column, so
 the engine asks for it explicitly everywhere it matters."""
+
+
+TOP_ROWS_SKIP_BLANKS: Final = True
+"""A row without a value in the first sort key is neither the highest nor the lowest."""
 
 
 # --------------------------------------------------------- column collisions

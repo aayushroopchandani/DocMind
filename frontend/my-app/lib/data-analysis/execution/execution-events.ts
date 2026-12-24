@@ -49,6 +49,7 @@ export type NativeOperationKind =
   | "generate_dataset"
   | "filter_rows"
   | "sort_rows"
+  | "top_rows"
   | "select_columns"
   | "rename_columns"
   | "fill_missing"
@@ -283,6 +284,7 @@ const STEP_VERBS: Record<string, string> = {
   generate_dataset: "Generated",
   filter_rows: "Filtered to",
   sort_rows: "Sorted",
+  top_rows: "Kept",
   select_columns: "Selected",
   rename_columns: "Renamed columns on",
   fill_missing: "Filled missing values in",

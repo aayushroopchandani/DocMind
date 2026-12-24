@@ -186,7 +186,7 @@ flowchart TB
         PCONTEXT --> PRIVACY[Central privacy gateway<br/>redact sensitive examples · never send formulas<br/>exclude hidden cells unless explicitly selected<br/>row-free or bounded model context]:::process
         PRIVACY --> PLLM[LLM typed-plan proposal<br/>strict JSON · no executable code<br/>no direct spreadsheet/tool access]:::process
 
-        PLLM --> STEPS[Discriminated PlanStep contract<br/>generate · filter · sort · select · rename<br/>fill · deduplicate · derive · aggregate<br/>join · pivot · unpivot · statistical test<br/>train model · visualize · compose response]:::boundary
+        PLLM --> STEPS[Discriminated PlanStep contract<br/>generate · filter · sort · top rows · select · rename<br/>fill · deduplicate · derive · aggregate<br/>join · pivot · unpivot · statistical test<br/>train model · visualize · compose response]:::boundary
         STEPS --> CANON[Trusted canonicalizer<br/>stable column keys · DAG dependencies<br/>output schemas · conservative estimates<br/>immutable provenance · workbook identity]:::process
         CANON --> VALIDATE[Seven-layer deterministic validator<br/>1 structural · 2 referential · 3 type/unit<br/>4 execution policy · 5 resources<br/>6 concurrency · 7 provenance]:::process
         VALIDATE --> VALID{Valid plan?}:::decision
@@ -337,7 +337,7 @@ flowchart TB
         RESOLVE --> DAG[Recipe compiler<br/>topological stages · lazy fusion<br/>checkpoint boundaries]:::process
         DAG --> NATIVE[Bounded worker subprocess<br/>Polars LazyFrame · seeded generation<br/>no LLM · no arbitrary Python · no credentials<br/>memory, time and output caps]:::process
         NATIVE --> RESVALID[Result validation<br/>declared schema · plan assertions<br/>row and cell ceilings<br/>content hash recomputed from the bytes that arrived]:::process
-        RESVALID --> BUNDLE[Immutable result bundle<br/>rows · schema manifest · lineage · redacted preview]:::process
+        RESVALID --> BUNDLE[Immutable result bundle<br/>rows · schema manifest · lineage · preview]:::process
         BUNDLE --> BLOBRES[(Cloudinary private result bundle)]:::store
         BUNDLE --> PUBLISH[Fenced compare-and-set publish<br/>upload before commit<br/>a superseded worker cannot overwrite a newer attempt]:::process
         PUBLISH --> EXECREC
@@ -372,7 +372,7 @@ flowchart TB
         INLINEP --> INVERSE
         CHUNKS --> INVERSE[Inverse patch built before application<br/>clear a verified-blank target<br/>restore captured cells · delete a created sheet]:::process
         INVERSE --> PROPOSAL[(MongoDB analysis_patch_proposals<br/>patch · placement · preview · reservation<br/>approval binding · application receipt)]:::store
-        PROPOSAL --> CARD[Patch preview card<br/>exact target · affected cells · sampled redacted diff<br/>relocation reason · reversibility]:::client
+        PROPOSAL --> CARD[Patch preview card<br/>exact target · affected cells · sampled diff<br/>relocation reason · reversibility]:::client
         CARD -->|approve patch ID · revision · patch hash<br/>plan hash · base workbook revision| PAPPROVE[Bound approval<br/>changing any one of the five voids it]:::process
         CARD -->|reject with a structured reason| PREJECT[Release the rectangle<br/>status succeeded · outcome rejected]:::terminal
     end
@@ -423,6 +423,7 @@ returned as a cache hit rather than recomputed.
 | --- | --- |
 | `generate_dataset` | Seeded synthetic data (generator `1.0`); the same seed and spec always produce the same rows |
 | `filter_rows`, `sort_rows` | Predicates and orderings come from a typed expression AST, never a string |
+| `top_rows` | A top 3 has 3 rows, also per group; equal rows that it leaves out are counted and reported |
 | `select_columns`, `rename_columns` | Stable column keys survive the whole pipeline; labels are display-only |
 | `fill_missing`, `deduplicate` | Missing-value markers are decided by Phase 7 normalization, never re-derived here |
 | `derive_column` | Bounded expression tree — depth 16, 256 nodes |
@@ -431,7 +432,7 @@ returned as a cache hit rather than recomputed.
 | `pivot`, `unpivot` | A pivot cell with no source rows is null, not `0` — "no data" must not look like "sums to zero" |
 | `compose_response` | Turns the final frame into the analyst-facing answer |
 
-The semantics are pinned as version `2.0` and are part of the execution key, so
+The semantics are pinned as version `2.3` and are part of the execution key, so
 changing any of them changes the key rather than silently changing results:
 
 | Rule | Value |
@@ -456,7 +457,7 @@ The result is then validated against its declared schema, the plan's assertions,
 and the row/cell ceilings, with the content hash **recomputed from the bytes
 that actually arrived** rather than trusted from the worker's manifest. Only
 after that does it become a four-member bundle — `result.csv.gz`, schema
-manifest, lineage, redacted preview — uploaded to Cloudinary *before* the
+manifest, lineage, preview — uploaded to Cloudinary *before* the
 execution record is committed. The ordering is deliberate: a crash after upload
 leaves objects reconciliation can collect, while a crash after commit leaves
 everything already durable. Committing first would allow the one unrecoverable
@@ -588,7 +589,7 @@ hash, and base workbook revision. Change any one of them, including through a
 rebase the server performed itself, and the stored approval simply no longer
 matches; it cannot be replayed. Approvals carry a one-hour default expiry.
 
-The proposal card shows a bounded, redacted preview built from rows captured
+The proposal card shows a bounded preview built from rows captured
 while the payload was written — no chunk is fetched back to render it, and it
 mutates nothing. The realistic preview happens in the browser, in a throwaway
 workbook clone with its own unit ID that never writes localStorage and is
@@ -658,7 +659,7 @@ and byte counts are persisted.
 | **No silent overwrite** | A collision relocates to a deterministically named new sheet. Writing over existing content requires all of: the user asked for replacement, the destructive plan was approved before execution, the previous cells were captured for the inverse, and the live preflight hash still matches. Structure is never overwritten at all. |
 | **Write reservations** | Exact rectangles are reserved, not whole sheets. The overlap check queries intersecting active leases and inserts inside one transaction, so two patches cannot claim overlapping areas while two non-overlapping patches on one sheet proceed together. Reservations are leases and are released on rejection, cancellation, application, supersession or expiry. |
 | **Final HITL** | Patch approval binds to patch ID, patch revision, patch hash, plan hash and base workbook revision. If any one changes — including through a rebase the server performed itself — the old approval no longer matches and cannot be replayed. |
-| **Preview safety** | The proposal preview is bounded, redacted through the same privacy gateway as result previews, and derived from rows captured while the payload was written. It mutates nothing; the realistic preview happens in a throwaway workbook clone in the browser. |
+| **Preview safety** | The proposal preview is bounded and derived from rows captured while the payload was written. Like a result preview, it shows the user's own values as they are, only to that user and never to an AI. It mutates nothing; the realistic preview happens in a throwaway workbook clone in the browser. |
 | **Application** | The run completes only on a receipt whose binding, per-operation results, touched ranges and pre/post hashes all match values the server computed. One patch advances the logical workbook revision exactly once. A partial application is never a success: the run stays waiting with its inverse intact. |
 | **Idempotency and recovery** | A re-delivered receipt after a lost response is recognized as the same application rather than a second edit. Re-posting the same workbook context returns the same proposal instead of taking a second reservation. Every conflict follows one table — rebase, re-plan, relocate, ask, recover, or roll back — and never partially applies the remainder. |
 | **Undo** | Two levels. One editor undo reverses the entire patch, because the adapter applied it as a single logical command. The stored inverse can also be proposed later as a new, conflict-checked, separately approved patch — a second auditable action, not an invisible rollback. |
@@ -794,7 +795,7 @@ stateDiagram-v2
 | **Typed operation planning** | Strict plans cover native transforms, spreadsheet formulas, Python statistics/ML, visualization artifacts, workbook writes, and response composition |
 | **Selective HITL and recovery** | Risk-based plan approval, stale-workbook guards, pause/resume, immutable cancellation, linked retries, leases, and run history |
 | **Deterministic native execution** | Validated plans run on Polars in a bounded subprocess — no LLM, no arbitrary Python, no credentials, hard memory/time/output caps, and a reproducible content hash |
-| **Immutable result bundles** | Every result is validated against its declared schema and assertions, then published as rows + schema manifest + lineage + redacted preview behind a fenced compare-and-set |
+| **Immutable result bundles** | Every result is validated against its declared schema and assertions, then published as rows + schema manifest + lineage + preview behind a fenced compare-and-set |
 | **Safe workbook placement** | Output goes beside the source table, or onto a deterministically named new sheet — chosen against a hashed live view of the workbook, with exact rectangle reservations so two runs cannot collide |
 | **Reviewable workbook patches** | Edits are declarative data with before/after cell hashes and a prebuilt inverse; final approval binds to the exact patch, and the run completes only on a verified apply receipt |
 | **Grounded provenance** | Every planned output carries immutable dataset versions and source table/page or workbook/range lineage |

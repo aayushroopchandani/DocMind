@@ -35,6 +35,7 @@ Columns = Mapping[str, pl.DataType]
 """The columns of a table with their types, such as the schema of a frame."""
 
 LazyApply = Callable[[PlanStep, Mapping[str, pl.LazyFrame]], pl.LazyFrame]
+CountBuilder = LazyApply
 EagerApply = Callable[[PlanStep, Mapping[str, pl.DataFrame]], pl.DataFrame]
 GuardBuilder = Callable[[PlanStep, Columns], tuple[pl.Expr, ...]]
 
@@ -51,6 +52,9 @@ class Operation:
     guards: GuardBuilder | None = None
     """Counters for policies the plan declared as `error`, evaluated against the
     step's primary input."""
+    counts: CountBuilder | None = None
+    """Counts more than the rows that come out: one row with `rows` and other fields of
+    `StepMetrics`."""
 
 
 _REGISTRY: dict[str, Operation] = {}
@@ -94,6 +98,7 @@ def require_columns(
 
 __all__ = [
     "Columns",
+    "CountBuilder",
     "EagerApply",
     "GuardBuilder",
     "LazyApply",

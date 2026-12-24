@@ -8,6 +8,11 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
 
+from scripts.data_analysis_agent.written_numbers import (
+    parse_written_number,
+    read_number,
+)
+
 from ...models import ProfiledDataType
 
 
@@ -68,24 +73,6 @@ _MONTH_RE = re.compile(
     rf"^{MONTH_NAME}(?:\s+|[-/])?(?P<year>(?:19|20)\d{{2}})?$",
     re.IGNORECASE,
 )
-# In this order: 1,234.5 or 12,34,567.5, then 1.234,5, then 1 234.5, then 1234.5 or 0,5.
-_NUMBER_RE = re.compile(
-    r"[+-]?\s?(?:"
-    r"(?P<commas>[1-9]\d{0,2}(?:,\s?\d{2,3})*,\s?\d{3}(?:\.\d*)?)|"
-    r"(?P<dots>[1-9]\d{0,2}(?:(?:\.\d{3}){2,}|(?:\.\d{3})+,\d*))|"
-    r"[1-9]\d{0,2}(?:\s\d{3})+(?:[.,]\d*)?|"
-    r"\d+(?:[.,]\d*)?|"
-    r"[.,]\d+"
-    r")"
-)
-_CURRENCY_OR_SCALE_RE = re.compile(
-    r"(?:us\$|[₹$€£%]|\b(?:usd|inr|eur|gbp|crores?|lakhs?|millions?|"
-    r"billions?|thousands?|mn|bn|k)\b)",
-    re.IGNORECASE,
-)
-# As a number, 02104 loses its zero, a phone number its plus sign, and a long ID its
-# last digits.
-_CODE_RE = re.compile(r"[+-]?0\d+|[+-]?\d{16,}|\+\d{8,}")
 # What a formula shows when it goes wrong, such as #DIV/0!.
 _ERROR_RE = re.compile(r"#(?:N/A|[A-Z0/]+[!?])")
 # From here on, a sheet and the engine can't tell every whole number from the next one.
@@ -137,6 +124,8 @@ class ValueObservation:
     canonical: str
     # Also for a year such as 2024, because that can be an amount as well.
     numeric: float | None = None
+    # What stands next to the number, such as "USD" for "$100" or "percent" for "5%".
+    unit: str | None = None
     period: PeriodValue | None = None
 
 
@@ -157,15 +146,6 @@ def is_error(value: Any) -> bool:
     """Tell if a cell only shows that its formula went wrong, such as #DIV/0!."""
 
     return isinstance(value, str) and _ERROR_RE.fullmatch(value.strip()) is not None
-
-
-def is_code(value: Any) -> bool:
-    """Tell if digits are a name and not an amount, such as a zip code or a phone number."""
-
-    return (
-        isinstance(value, str)
-        and _CODE_RE.fullmatch("".join(value.split())) is not None
-    )
 
 
 def canonical_value(value: Any) -> str:
@@ -310,46 +290,26 @@ def parse_period(value: Any, *, label: str = "") -> PeriodValue | None:
     return _date_period(readings.pop()) if len(readings) == 1 else None
 
 
-def read_number(value: Any) -> Decimal | None:
-    """Read a number, also from text such as "$1,234.50", "(500)" or "12%".
-
-    None means that it isn't one, or that something would get lost, as with 02104.
-    """
-
-    if isinstance(value, bool):
-        return None
-    if isinstance(value, (int, float, Decimal)):
-        number = Decimal(str(value))
-        return number if number.is_finite() else None
-    if not isinstance(value, str) or is_code(value):
-        return None
-
-    text = normalize_text(_CURRENCY_OR_SCALE_RE.sub("", value.replace("−", "-")))
-    below_zero = text.startswith("(") and text.endswith(")")
-    if below_zero:
-        text = text[1:-1].strip()
-    match = _NUMBER_RE.fullmatch(text)
-    if match is None:
-        return None
-    if match["commas"]:
-        text = text.replace(",", "")
-    elif match["dots"]:
-        text = text.replace(".", "")
-    number = Decimal(text.replace(" ", "").replace(",", "."))
-    return -abs(number) if below_zero else number
-
-
 def parse_number(value: Any) -> tuple[float, bool] | None:
     """Return a value as a number, and whether it's a whole one."""
 
     number = read_number(value)
-    if number is None:
-        return None
+    return None if number is None else _as_float(number)
+
+
+def _as_float(number: Decimal) -> tuple[float, bool]:
     numeric = float(number)
     return numeric, numeric.is_integer() and abs(numeric) < _LARGEST_WHOLE_NUMBER
 
 
-def observe_value(value: Any, *, label: str) -> ValueObservation | None:
+def observe_value(
+    value: Any,
+    *,
+    label: str,
+    unit: str | None = None,
+) -> ValueObservation | None:
+    """Tell what a value is. `unit` is what the name of its column says about it."""
+
     if is_missing(value):
         return None
     display = normalize_text(value) if isinstance(value, str) else str(value)
@@ -363,7 +323,10 @@ def observe_value(value: Any, *, label: str) -> ValueObservation | None:
             return ValueObservation(ProfiledDataType.BOOLEAN, display, canonical)
 
     period = parse_period(value, label=label)
-    numeric, is_integer = parse_number(value) or (None, False)
+    written = parse_written_number(value)
+    numeric, is_integer = (
+        (None, False) if written is None else _as_float(written.counted_in(unit))
+    )
     if period is not None:
         kind = {
             "calendar_year": ProfiledDataType.CALENDAR_YEAR,
@@ -377,7 +340,14 @@ def observe_value(value: Any, *, label: str) -> ValueObservation | None:
         kind = ProfiledDataType.INTEGER if is_integer else ProfiledDataType.NUMBER
     else:
         kind = ProfiledDataType.STRING
-    return ValueObservation(kind, display, canonical, numeric=numeric, period=period)
+    return ValueObservation(
+        kind,
+        display,
+        canonical,
+        numeric=numeric,
+        unit=None if written is None else written.unit,
+        period=period,
+    )
 
 
 def detect_unit(*values: Any) -> str | None:

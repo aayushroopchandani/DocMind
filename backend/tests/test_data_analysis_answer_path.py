@@ -1125,8 +1125,10 @@ class _SometimesBusyModel:
 
     def __init__(self) -> None:
         self._refused: Counter[str] = Counter()
+        self.questions: list[str] = []
 
     def __call__(self, question: dict[str, Any]) -> dict[str, Any] | int:
+        self.questions.append(json.dumps(question, ensure_ascii=False))
         planning = "planning_context" in question
         prompt = (
             question["planning_context"]["prompt"]
@@ -1211,6 +1213,20 @@ def _plan_for(context: dict[str, Any]) -> dict[str, Any]:
         )
     (guard,) = context["workbook_guards"]
     by_label = {item["label"]: item for item in sheet["columns"]}
+    if "highest" in context["prompt"]:
+        per_region = "per Region" in context["prompt"]
+        return _plan_with_steps(
+            {
+                "kind": "top_rows",
+                "order_by": [
+                    {"column_key": by_label["Sales"]["key"], "direction": "descending"}
+                ],
+                "limit": 1 if per_region else 2,
+                "group_by": [by_label["Region"]["key"]] if per_region else [],
+                "expected_schema": sheet["columns"],
+            },
+            sheet=sheet,
+        )
     group = next((name for name in by_label if f"per {name}" in context["prompt"]), None)
     region = by_label[group or "Region"]
     # A sheet with a column for each month becomes a list, with the amounts in "Value".
@@ -1469,7 +1485,37 @@ _PENDING = (
     ("South", 20),
 )
 
+_ORDERS = (
+    ("Order ID", "Phone", "Email", "Region", "Sales"),
+    ("A-17", "+49 170 1234567", "ana@example.com", "North", 500),
+    ("B-4", "+1 (555) 123-4567", "bo@example.com", "South", 300),
+    ("C-9", "0170/7654321", "cy@example.com", "East", 300),
+    ("D-2", None, None, "West", 100),
+)
+
 _QUESTIONS = {
+    "words and currencies": Question(
+        "Show sales by region",
+        (
+            ("Region", "Sales"),
+            ("North", "5 million"),
+            ("South", "€200"),
+            # This cell shows $100.
+            ("North", (100, "$#,##0")),
+            ("South", 50),
+        ),
+    ),
+    "European numbers": Question(
+        "Show sales by region",
+        (
+            ("Region", "Sales"),
+            ("North", "1.200"),
+            ("South", "1.300,50"),
+            ("North", "950"),
+        ),
+    ),
+    "the 2 highest": Question("Show the 2 highest sales", _ORDERS),
+    "highest per region": Question("Show the highest sale per Region", _ORDERS),
     "odd cells elsewhere": Question(
         "Show sales by region",
         _ODD_CELLS,
@@ -1667,12 +1713,14 @@ class WholeAnswerPathTests(unittest.TestCase):
     """The page's request, the real backend and MongoDB, and the finished table."""
 
     answers: dict[str, dict[str, Any]]
+    model: _SometimesBusyModel
 
     @classmethod
     def setUpClass(cls) -> None:
+        cls.model = _SometimesBusyModel()
         cls.answers = ask_the_backend(
             _QUESTIONS,
-            _SometimesBusyModel(),
+            cls.model,
             ANALYSIS_AI_BUSY_WAIT_SECONDS="2",
         )
 
@@ -1764,6 +1812,57 @@ class WholeAnswerPathTests(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual(rows_of(self.answers[name]), rows)
                 self.assertEqual(notes_of(self.answers[name]), {"odd_cells": note})
+
+    def test_words_and_currencies(self) -> None:
+        """P35: "5 million" counted as 5, and nobody heard about the euros."""
+
+        answer = self.answers["words and currencies"]
+
+        self.assertEqual(rows_of(answer), [["North", 5_000_100], ["South", 250]])
+        self.assertEqual(
+            notes_of(answer),
+            {
+                "mixed_units": '"Sales" has different currencies, such as "€200" and '
+                '"$100" in B4. Nothing was converted, so they count as 200 and 100.'
+            },
+        )
+
+    def test_numbers_with_a_decimal_comma(self) -> None:
+        """P36: 1.200 counted as 1.2."""
+
+        answer = self.answers["European numbers"]
+
+        self.assertEqual(rows_of(answer), [["North", 2150], ["South", 1300.5]])
+        self.assertEqual(notes_of(answer), {})
+
+    def test_only_the_rows_that_the_question_asks_for(self) -> None:
+        """P37 and P38: it showed every row, with "[redacted]" for the first columns."""
+
+        orders = [list(row) for row in _ORDERS[1:]]
+        answer = self.answers["the 2 highest"]
+
+        self.assertEqual(rows_of(answer), orders[:2])
+        self.assertEqual(
+            notes_of(answer),
+            {
+                "tied_rows": '1 more row has the same "Sales" as number 2 and was '
+                "left out."
+            },
+        )
+        self.assertEqual(
+            rows_of(self.answers["highest per region"]),
+            [orders[row] for row in (2, 0, 1, 3)],
+        )
+
+    def test_the_ai_never_gets_phone_numbers_and_emails(self) -> None:
+        """P38: only the user sees them, because they are the user's own."""
+
+        seen = [text for text in self.model.questions if "highest" in text]
+
+        self.assertTrue(seen)
+        for text in seen:
+            for private in ("1234567", "123-4567", "7654321", "@example.com", "A-17"):
+                self.assertNotIn(private, text)
 
     def test_a_total_without_the_pending_ones(self) -> None:
         """P32: real Gemini leaves the word out first, and then adds up the numbers."""

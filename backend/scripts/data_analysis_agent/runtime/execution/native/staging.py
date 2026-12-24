@@ -18,8 +18,8 @@ import polars as pl
 
 from scripts.data_analysis_agent.analysis.services.profiling.inference import (
     parse_period,
-    read_number,
 )
+from scripts.data_analysis_agent.written_numbers import read_number
 
 from ...models.plans import PlanColumn, PlanDataType
 from .schema import frame_schema
@@ -100,9 +100,9 @@ def _coerce(value: Any, column: PlanColumn, *, may_be_odd: bool) -> Any:
     elif column.data_type == PlanDataType.BOOLEAN:
         found, expected = _as_boolean(value), "yes or no"
     elif column.data_type == PlanDataType.INTEGER:
-        found, expected = _as_whole_number(value), "whole number"
+        found, expected = _as_whole_number(value, unit=column.unit), "whole number"
     elif column.data_type in _NUMERIC:
-        found, expected = _as_number(value), "number"
+        found, expected = _as_number(value, unit=column.unit), "number"
     else:
         return value if isinstance(value, str) else _as_text(value)
     if found is None and not may_be_odd:
@@ -129,13 +129,13 @@ def _empty(column: PlanColumn) -> Any:
     return "" if column.data_type in {PlanDataType.STRING, PlanDataType.PERIOD} else None
 
 
-def _as_number(value: Any) -> float | None:
-    number = read_number(value)
+def _as_number(value: Any, *, unit: str | None) -> float | None:
+    number = read_number(value, unit=unit)
     return None if number is None else float(number)
 
 
-def _as_whole_number(value: Any) -> int | None:
-    number = read_number(value)
+def _as_whole_number(value: Any, *, unit: str | None) -> int | None:
+    number = read_number(value, unit=unit)
     if number is None or number != int(number):
         return None
     return int(number) if -_INT64_LIMIT <= number < _INT64_LIMIT else None

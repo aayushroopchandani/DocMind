@@ -28,6 +28,7 @@ from .inference import (
 )
 from .rules import FOOTNOTE_RE, METRIC_LABEL_RE, NUMERIC_TYPES, TOTAL_RE
 from .statistics import rounded
+from ..units import table_unit_hint
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,6 +82,17 @@ def every_row_counts(table: TabularDataset) -> bool:
 
     source_type = getattr(table, "source_type", DatasetSourceType.PDF_TABLE)
     return source_type != DatasetSourceType.PDF_TABLE
+
+
+def table_unit(table: TabularDataset) -> str | None:
+    """Return the unit that the title and the names of a PDF table give all its numbers.
+
+    In a sheet, "Sales ($)" says nothing about the units sold in the next column.
+    """
+
+    if every_row_counts(table):
+        return None
+    return table_unit_hint(table.title, *(column.label for column in table.columns))
 
 
 def is_blank_row(row: dict[str, Any], table: TabularDataset) -> bool:

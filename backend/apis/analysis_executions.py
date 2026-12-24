@@ -1,7 +1,7 @@
 """Tenant-scoped reads of what a run actually executed (Phase 9.14.1).
 
     GET .../execution           what ran, how much it moved, and how it ended
-    GET .../execution/preview   the bounded, already-redacted result sample
+    GET .../execution/preview   the bounded result sample
 
 The split is deliberate. The first route answers from MongoDB alone, so a client
 watching a run can poll it without touching blob storage. Only the second spends
@@ -274,7 +274,7 @@ async def get_run_execution_preview(
         get_analysis_execution_service
     ),
 ) -> ExecutionPreviewResponse:
-    """Return the bounded, redacted sample this run's result published."""
+    """Return the bounded sample this run's result published."""
 
     response.headers["Cache-Control"] = "no-store"
     if trace_id:

@@ -136,6 +136,7 @@ def _source_columns(
             semantic_role=profiles[column.key].semantic_role,
             source_column_keys=(column.key,),
             odd_cells=profiles[column.key].odd_cells,
+            mixed_units=profiles[column.key].mixed_units,
         )
         for column in dataset.columns
         if column.key in profiles
@@ -210,6 +211,14 @@ def _long_output_columns(
                 semantic_role=SemanticRole.METRIC,
                 source_column_keys=value_keys,
                 odd_cells=_all_odd_cells([source_by_key[key] for key in value_keys]),
+                mixed_units=next(
+                    (
+                        mixed
+                        for key in value_keys
+                        if (mixed := source_by_key[key].mixed_units) is not None
+                    ),
+                    None,
+                ),
             ),
             NormalizedColumn(
                 key=unit_key,
@@ -332,7 +341,7 @@ def build_cleaning_recipe(
     numeric_normalization_keys = tuple(
         item.key
         for item in profile.columns
-        if item.odd_cells is None
+        if not item.depends_on_plan
         and (
             item.inferred_type in _NUMERIC_TYPES
             or (
@@ -361,7 +370,7 @@ def build_cleaning_recipe(
     period_normalization_keys = tuple(
         item.key
         for item in profile.columns
-        if item.odd_cells is None
+        if not item.depends_on_plan
         and item.inferred_type in _PERIOD_TYPES
         and item.declared_type != "date"
     )

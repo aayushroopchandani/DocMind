@@ -11,6 +11,7 @@ from scripts.data_analysis_agent.analysis.models.preparation import (
 )
 from scripts.data_analysis_agent.analysis.models.profile import (
     DatasetProfiles,
+    MixedUnits,
     OddCells,
 )
 from scripts.data_analysis_agent.analysis.models.requirements import (
@@ -414,6 +415,7 @@ class AnalysisPlanningService:
                 *_unchanged_sheet_notice(context),
                 *_fixed_amount_notice(draft),
                 *_odd_cells_notice(draft, context),
+                *_mixed_units_notice(draft, context),
             ),
             token_usage=_sum_usage(invocations, failed_usages),
             token_usage_by_stage=_stage_usage(invocations, failed_stages),
@@ -768,6 +770,45 @@ def _odd_cells_notice(
     return tuple(
         RunIssueSummary(code="odd_cells", message=_odd_cells_message(kind, columns))
         for kind, columns in found.items()
+    )
+
+
+def _mixed_units_notice(
+    draft: AnalysisPlanDraft,
+    context: PlanningContext,
+) -> tuple[RunIssueSummary, ...]:
+    """Say which columns hold more than one currency, because nothing converts them."""
+
+    mixed_units = {
+        (dataset.alias, column.key): column.mixed_units
+        for dataset in context.dataset_summaries
+        for column in dataset.columns
+    }
+    return tuple(
+        RunIssueSummary(
+            code="mixed_units",
+            message=_mixed_units_message(column.label, mixed),
+        )
+        for dataset in draft.input_datasets
+        for column in dataset.columns
+        if (mixed := mixed_units.get((dataset.alias, column.key))) is not None
+        and column.data_type not in LABEL_TYPES
+    )
+
+
+def _mixed_units_message(label: str, mixed: MixedUnits) -> str:
+    one, other = (
+        f'"{shorten(text, 40, placeholder="...")}"' for text in mixed.examples
+    )
+    where = f" in {mixed.cell}" if mixed.cell else ""
+    what = {
+        "currencies": "different currencies",
+        "percentages": "percentages and other numbers",
+    }[mixed.kind]
+    first, second = (f"{number:,.15g}" for number in mixed.numbers)
+    return (
+        f'"{shorten(label, 40, placeholder="...")}" has {what}, such as {one} and '
+        f"{other}{where}. Nothing was converted, so they count as {first} and {second}."
     )
 
 

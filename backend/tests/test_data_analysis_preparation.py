@@ -813,7 +813,7 @@ class DatasetPreparationTests(unittest.IsolatedAsyncioTestCase):
             2,
         )
 
-    async def test_decimal_comma_and_magnitude_keep_scale_metadata(self) -> None:
+    async def test_decimal_comma_and_magnitude_become_one_number(self) -> None:
         raw = _raw_table(
             "scaled-table",
             columns=[
@@ -843,10 +843,10 @@ class DatasetPreparationTests(unittest.IsolatedAsyncioTestCase):
             reference.materialization,
             MaterializationType.MATERIALIZED_DATASET,
         )
-        self.assertEqual(repository.writes[0].rows[0]["value"], "9.9")
-        self.assertEqual(
-            next(item for item in reference.columns if item.key == "value").unit,
-            "million",
+        self.assertEqual(repository.writes[0].rows[0]["value"], "9900000")
+        # The number says it all now, so "million" would only count twice.
+        self.assertIsNone(
+            next(item for item in reference.columns if item.key == "value").unit
         )
 
     async def test_verbose_period_headers_reshape_without_dropping_censored_values(

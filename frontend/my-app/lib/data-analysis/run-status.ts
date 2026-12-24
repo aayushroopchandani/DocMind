@@ -78,12 +78,15 @@ const ABOUT_THE_ANSWER = new Set([
   "empty_result",
   "fixed_amount_per_row",
   "identical_rows",
+  "mixed_units",
   "odd_cells",
+  "tied_rows",
   "rows_below_empty_row",
   "sheet_not_changed",
   "sheet_table_left_out",
   "total_rows_left_out",
   "unclear_dates",
+  "unclear_numbers",
 ]);
 
 /** Why a run ended without an answer, in the words that the backend saved. */

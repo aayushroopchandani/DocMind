@@ -4,6 +4,8 @@ import math
 from collections import Counter
 from collections.abc import Sequence
 
+from scripts.data_analysis_agent.written_numbers import is_code
+
 from ...models import (
     NumericColumnStatistics,
     ProfiledDataType,
@@ -14,7 +16,6 @@ from ...models import (
 from .inference import (
     PeriodValue,
     ValueObservation,
-    is_code,
     is_error,
     normalize_text,
 )

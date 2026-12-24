@@ -1,9 +1,10 @@
-"""Operations that select or order rows: filter, sort, deduplicate.
+"""Operations that select or order rows: filter, sort, top rows, deduplicate.
 
 9.5 rules implemented here:
 
 * a null predicate result is false unless the plan selects another policy;
 * sorting is stable with per-key direction and null placement;
+* a top 3 has 3 rows, and says how many equal ones it left out;
 * "first" and "last" in deduplication refer to a declared deterministic order —
   input order under `stable_input`, the declared sort keys otherwise.
 """
@@ -15,7 +16,13 @@ from typing import TypeVar
 
 import polars as pl
 
-from ....models.plans import DeduplicateStep, FilterRowsStep, SortKey, SortRowsStep
+from ....models.plans import (
+    DeduplicateStep,
+    FilterRowsStep,
+    SortKey,
+    SortRowsStep,
+    TopRowsStep,
+)
 from .. import semantics
 from ..expression_compiler import compile_expression
 from .base import Columns, Operation, register, require_columns
@@ -108,6 +115,77 @@ def _apply_sort(
 
 
 register(Operation(kind="sort_rows", apply=_apply_sort))
+
+
+# ----------------------------------------------------------------- top rows
+
+
+def _ranked(
+    step: TopRowsStep,
+    frames: Mapping[str, pl.LazyFrame],
+) -> tuple[pl.LazyFrame, pl.Expr, pl.Expr]:
+    """Sort the rows, and tell which ones to keep and which equal ones to leave out."""
+
+    frame = frames[step.input_alias]
+    types = frame.collect_schema()
+    keys = [key.column_key for key in step.order_by]
+    require_columns((*step.group_by, *keys), types, step_id=step.step_id)
+    if keys and semantics.TOP_ROWS_SKIP_BLANKS:
+        frame = frame.filter(pl.col(keys[0]).is_not_null())
+    order = [*(SortKey(column_key=key) for key in step.group_by), *step.order_by]
+    if order:
+        frame = sort_rows(frame, order)
+
+    place = pl.int_range(pl.len())
+    last_place = step.limit - 1
+    if step.take == "last":
+        place = pl.len() - 1 - place
+        last_place = -step.limit
+    kept = place < step.limit
+    tied = pl.lit(False)
+    if keys:
+        # Two totals that show the same can differ far behind the decimal point.
+        values = [
+            pl.col(key).round(semantics.DECIMAL_SCALE)
+            if types[key].is_float()
+            else pl.col(key)
+            for key in keys
+        ]
+        tied = pl.all_horizontal(
+            value.eq_missing(value.get(last_place, null_on_oob=True))
+            for value in values
+        )
+    if step.keep_ties:
+        kept = kept | tied
+    left_out = tied & ~kept
+    if step.group_by:
+        kept, left_out = (rows.over(step.group_by) for rows in (kept, left_out))
+    return frame, kept, left_out
+
+
+def _apply_top_rows(
+    step: TopRowsStep,
+    frames: Mapping[str, pl.LazyFrame],
+) -> pl.LazyFrame:
+    ranked, kept, _ = _ranked(step, frames)
+    return ranked.filter(kept)
+
+
+def _count_top_rows(
+    step: TopRowsStep,
+    frames: Mapping[str, pl.LazyFrame],
+) -> pl.LazyFrame:
+    ranked, kept, left_out = _ranked(step, frames)
+    return ranked.select(rows=kept.sum(), tied_rows=left_out.sum())
+
+
+register(
+    Operation(
+        kind="top_rows",
+        apply=_apply_top_rows,
+        counts=_count_top_rows,
+    )
+)
 
 
 # -------------------------------------------------------------- deduplicate

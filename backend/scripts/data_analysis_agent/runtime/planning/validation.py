@@ -25,6 +25,7 @@ from ..models.plans import (
     SelectColumnsStep,
     SortRowsStep,
     StatisticalTestStep,
+    TopRowsStep,
     TrainModelStep,
     UnpivotStep,
     VisualizationStep,
@@ -50,7 +51,11 @@ from ..models.expressions import expression_column_keys
 from ..models.runs import AnalysisMode
 from ..models.workbook import a1_ranges_overlap
 from .context import PlanningContext
-from .expression_validation import expression_output_matches, validate_expression
+from .expression_validation import (
+    expression_output_matches,
+    percentage_hint,
+    validate_expression,
+)
 from .type_system import (
     NUMERIC_TYPES as _NUMERIC_TYPES,
     columns_compatible as _compatible_types,
@@ -78,6 +83,7 @@ _NATIVE_ONLY_STEPS = (
     GenerateDatasetStep,
     FilterRowsStep,
     SortRowsStep,
+    TopRowsStep,
     SelectColumnsStep,
     RenameColumnsStep,
     FillMissingStep,
@@ -486,7 +492,8 @@ class AnalysisPlanValidator:
                     issues.append(
                         _type_error(
                             "derive_output_type_mismatch",
-                            "Derived expression type or unit does not match its output column.",
+                            "Derived expression type or unit does not match its output "
+                            "column." + percentage_hint(result.unit),
                             index,
                         )
                     )
@@ -1111,6 +1118,13 @@ def _step_column_references(step: PlanStep) -> dict[str, tuple[str, ...]]:
         return {step.input_alias: expression_column_keys(step.predicate)}
     if isinstance(step, SortRowsStep):
         return {step.input_alias: tuple(key.column_key for key in step.keys)}
+    if isinstance(step, TopRowsStep):
+        return {
+            step.input_alias: (
+                *step.group_by,
+                *(key.column_key for key in step.order_by),
+            )
+        }
     if isinstance(step, SelectColumnsStep):
         return {step.input_alias: step.column_keys}
     if isinstance(step, RenameColumnsStep):
@@ -1194,7 +1208,13 @@ def _validate_expected_schema(
 ) -> None:
     if isinstance(
         step,
-        (FilterRowsStep, SortRowsStep, FillMissingStep, DeduplicateStep),
+        (
+            FilterRowsStep,
+            SortRowsStep,
+            TopRowsStep,
+            FillMissingStep,
+            DeduplicateStep,
+        ),
     ):
         source = schemas.get(step.input_alias, ())
         if step.expected_schema != source:
@@ -1447,6 +1467,8 @@ def _maximum_output_rows(
         return known[0] * len(step.value_columns)
     if isinstance(step, ComposeResponseStep):
         return max(known, default=0)
+    if isinstance(step, TopRowsStep) and not (step.group_by or step.keep_ties):
+        return min(step.limit, known[0])
     return known[0]
 
 

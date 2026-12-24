@@ -45,6 +45,10 @@ _EXPRESSION_TO_PLAN_TYPE = {
 }
 
 
+_PERCENT = frozenset({"%", "percent", "percentage"})
+_PRICE_AND_PERCENTAGE = {PlanDataType.CURRENCY, PlanDataType.PERCENTAGE}
+
+
 @dataclass(frozen=True, slots=True)
 class ExpressionType:
     data_type: PlanDataType
@@ -116,7 +120,8 @@ def validate_expression(
             ):
                 problem(
                     "expression_unit_mismatch",
-                    "Add, subtract and modulo operands must use the same unit.",
+                    "Add, subtract and modulo operands must use the same unit."
+                    + percentage_hint(left.unit, right.unit),
                     node_path,
                 )
             if node.operator == "multiply" and any(
@@ -132,10 +137,21 @@ def validate_expression(
                 )
             output_type = _wider_numeric_type(left.data_type, right.data_type)
             if node.operator == "safe_divide":
-                unit = None if left.unit == right.unit else _divide_unit(left.unit, right.unit)
+                divisor = right.unit
+                if (
+                    divisor is None
+                    and isinstance(node.right, LiteralExpression)
+                    and node.right.value == 100
+                ):
+                    # 20% divided by 100 is the plain number 0.2.
+                    divisor = _percent_in(left.unit)
+                unit = _divide_unit(left.unit, divisor)
                 output_type = PlanDataType.NUMBER
             elif node.operator == "multiply":
                 unit = _multiply_unit(left.unit, right.unit)
+                if {left.data_type, right.data_type} == _PRICE_AND_PERCENTAGE:
+                    # The unit "USD*percent" says that it isn't divided by 100 yet.
+                    output_type = PlanDataType.CURRENCY
             else:
                 unit = left.unit
             return ExpressionType(
@@ -302,6 +318,16 @@ def expression_output_matches(result: ExpressionType, output: PlanColumn) -> boo
 
     if result.nullable and not output.nullable:
         return False
+    if result.unit is not None and "*" in result.unit and _percent_in(result.unit):
+        # A price times 20 instead of 0.2 is 100 times too much.
+        return False
+    if (
+        result.unit is not None
+        and result.unit == output.unit
+        and {result.data_type, output.data_type} <= _NUMERIC
+    ):
+        # A price divided by 12 is still a price, although it has become a plain number.
+        return True
     if types_compatible(
         result.data_type,
         result.unit,
@@ -316,8 +342,25 @@ def expression_output_matches(result: ExpressionType, output: PlanColumn) -> boo
         and result.data_type in _NUMERIC
         and result.data_type != PlanDataType.CURRENCY
         and result.unit is None
-        and output.unit in {None, "%", "percent", "percentage"}
+        and (output.unit is None or output.unit in _PERCENT)
     )
+
+
+def percentage_hint(*units: str | None) -> str:
+    """Explain how to calculate with a percentage, if one of the units is one."""
+
+    if not any(_percent_in(unit) for unit in units):
+        return ""
+    return (
+        " A percentage column holds 20 for 20%. Divide it by 100 to get the number "
+        '0.2, as in "price * (1 - discount / 100)".'
+    )
+
+
+def _percent_in(unit: str | None) -> str | None:
+    """Return the "percent" in a unit such as "USD*percent"."""
+
+    return next((part for part in (unit or "").split("*") if part in _PERCENT), None)
 
 
 def _compatible(left: ExpressionType, right: ExpressionType) -> bool:
@@ -334,7 +377,11 @@ def _divide_unit(left: str | None, right: str | None) -> str | None:
         return left
     if left is None:
         return f"1/{right}"
-    return f"{left}/{right}"
+    parts = left.split("*")
+    if right not in parts:
+        return f"{left}/{right}"
+    parts.remove(right)
+    return "*".join(parts) or None
 
 
 def _multiply_unit(left: str | None, right: str | None) -> str | None:
@@ -368,5 +415,6 @@ __all__ = [
     "ExpressionProblem",
     "ExpressionType",
     "expression_output_matches",
+    "percentage_hint",
     "validate_expression",
 ]

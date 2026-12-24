@@ -153,7 +153,8 @@ def run_apart(function: Callable[[], None], *, seconds: int, **settings: str) ->
 @dataclass(frozen=True)
 class Question:
     text: str
-    # The first row holds the column names.
+    # The first row holds the column names. A cell can also be a value with its number
+    # format, such as (200, "€#,##0") for a cell that shows €200.
     sheet: Sequence[Sequence[Any]]
     mode: str = "ask"
     # A date arrives as Excel stores it, a count of days, so the page marks it.
@@ -221,8 +222,13 @@ def notes_of(answer: dict[str, Any]) -> dict[str, str]:
 
 
 def snapshot_from_the_page(question: Question) -> WorkbookRangeSnapshot:
-    names, *data = question.sheet
-    rows, width = len(question.sheet), len(names)
+    cells = [
+        [cell if isinstance(cell, (list, tuple)) else (cell, None) for cell in row]
+        for row in question.sheet
+    ]
+    sheet = [[value for value, _ in row] for row in cells]
+    names, *data = sheet
+    rows, width = len(sheet), len(names)
     # The page only takes the first row for the header if every cell has a name.
     has_header = None not in names and len(set(names)) == width
 
@@ -235,7 +241,7 @@ def snapshot_from_the_page(question: Question) -> WorkbookRangeSnapshot:
 
     return WorkbookRangeSnapshot(
         range_a1=f"A1:{chr(64 + width)}{rows}",
-        values=question.sheet,
+        values=sheet,
         formulas=[[None] * width for _ in range(rows)],
         cell_types=[
             [kind(None, name) for name in names],
@@ -245,10 +251,10 @@ def snapshot_from_the_page(question: Question) -> WorkbookRangeSnapshot:
             [None] * width,
             *(
                 [
-                    "yyyy-mm-dd" if name in question.date_columns else None
-                    for name in names
+                    "yyyy-mm-dd" if name in question.date_columns else number_format
+                    for name, (_, number_format) in zip(names, row)
                 ]
-                for _ in data
+                for row in cells[1:]
             ),
         ],
         column_headers=names if has_header else (),

@@ -1,12 +1,13 @@
-"""Bounded, redacted preview rows (Phase 9.9.1).
+"""Bounded preview rows (Phase 9.9.1).
 
-A preview is the only place real cell values leave the execution boundary, so it
-is deliberately small and deliberately filtered. Two rules apply:
+A preview is the only place real cell values leave the execution boundary, so it is
+deliberately small: a fixed row and cell cap, because 9.9.4 keeps full tables out of
+MongoDB and SSE.
 
-* **bounded** — a fixed row and cell cap, because previews travel through
-  MongoDB and SSE, and 9.9.4 forbids full tables in either;
-* **redacted** — the Phase 8 privacy gateway decides what a sensitive value
-  looks like, and this reuses it rather than inventing a second policy.
+It goes to the page of the user who asked, and nowhere else. So it shows their own order
+numbers and phone numbers, which used to read "[redacted]" (P38 in
+docs/known-problems.md). A new reader that sends it to an AI or writes it to a log has
+to pass it through the privacy gateway first.
 
 Text is also neutralized against formula injection, because a preview can be
 rendered into a spreadsheet-like grid and a value beginning with `=` should
@@ -22,9 +23,7 @@ import polars as pl
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 from ....runtime.models.plans import PlanColumn
-from ....runtime.models.privacy import AnalysisPrivacyMode
-from ....runtime.privacy import PrivacyGateway, may_be_private
-from ...formulas.safety import neutralize_text
+from ...formulas.safety import as_shown_text
 
 
 MAX_PREVIEW_ROWS = 20
@@ -53,14 +52,12 @@ class ResultPreview(BaseModel):
     `extra="ignore"` rather than the codebase's usual `forbid`: a preview
     published by a newer format version should degrade to the fields this
     reader understands, not fail the whole request for a result that is
-    otherwise perfectly readable.
+    otherwise perfectly readable. Older ones also say which columns were hidden.
     """
 
     row_count: int = Field(ge=0)
     preview_row_count: int = Field(ge=0, le=MAX_PREVIEW_ROWS)
     truncated: bool = False
-    privacy_mode: str = Field(max_length=40)
-    redacted_column_keys: tuple[str, ...] = Field(default=(), max_length=500)
     columns: tuple[str, ...] = Field(default=(), max_length=500)
     rows: tuple[dict[str, JsonValue], ...] = Field(
         default=(),
@@ -74,45 +71,24 @@ def build_preview(
     frame: pl.DataFrame,
     columns: tuple[PlanColumn, ...],
     *,
-    privacy_mode: AnalysisPrivacyMode = AnalysisPrivacyMode.STANDARD,
-    gateway: PrivacyGateway | None = None,
     max_rows: int = MAX_PREVIEW_ROWS,
 ) -> dict[str, Any]:
-    """Return a bounded, redacted preview of `frame`."""
+    """Return a bounded preview of `frame`."""
 
-    privacy = gateway or PrivacyGateway()
     row_budget = max(0, min(max_rows, MAX_PREVIEW_ROWS))
     if columns:
         row_budget = min(row_budget, MAX_PREVIEW_CELLS // len(columns) or 1)
     head = frame.head(row_budget)
-
-    redacted_keys: list[str] = []
-    sanitized: dict[str, list[Any]] = {}
-    for column in columns:
-        values = head.get_column(column.key).to_list() if head.height else []
-        decision = privacy.sanitize_examples(
-            column_key=column.key,
-            label=column.label,
-            semantic_role="unknown",
-            values=tuple(filter(may_be_private, values)),
-            mode=privacy_mode,
-        )
-        if decision.redacted_count:
-            redacted_keys.append(column.key)
-            sanitized[column.key] = ["[redacted]"] * len(values)
-        else:
-            sanitized[column.key] = [_present(value) for value in values]
+    keys = [column.key for column in columns]
 
     return {
         "row_count": frame.height,
         "preview_row_count": head.height,
         "truncated": frame.height > head.height,
-        "privacy_mode": privacy_mode.value,
-        "redacted_column_keys": redacted_keys,
-        "columns": [column.key for column in columns],
+        "columns": keys,
         "rows": [
-            {column.key: sanitized[column.key][index] for column in columns}
-            for index in range(head.height)
+            {key: _present(row[key]) for key in keys}
+            for row in head.iter_rows(named=True)
         ],
     }
 
@@ -124,7 +100,7 @@ def _present(value: Any) -> Any:
         return value.isoformat()
     if isinstance(value, str):
         # A preview may be rendered in a grid; a leading `=` must not go live.
-        return neutralize_text(value[:MAX_PREVIEW_TEXT])
+        return as_shown_text(value[:MAX_PREVIEW_TEXT])
     if isinstance(value, (int, float, bool)):
         return value
     return str(value)[:MAX_PREVIEW_TEXT]

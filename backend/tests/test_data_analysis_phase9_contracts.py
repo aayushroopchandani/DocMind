@@ -34,6 +34,7 @@ from scripts.data_analysis_agent.runtime.models.expressions import (
     BinaryExpression,
     ColumnExpression,
     CompareExpression,
+    Expression,
     LiteralExpression,
 )
 from scripts.data_analysis_agent.runtime.models.generation import (
@@ -79,6 +80,8 @@ from scripts.data_analysis_agent.runtime.planning.validation import (
     derive_approval_policy,
 )
 from scripts.data_analysis_agent.runtime.planning.expression_validation import (
+    expression_output_matches,
+    percentage_hint,
     validate_expression,
 )
 
@@ -479,6 +482,90 @@ class SharedTypeSystemTests(unittest.TestCase):
                 )
 
                 self.assertEqual([problem.code for problem in problems], codes)
+
+
+    def test_a_price_with_a_discount_in_percent(self) -> None:
+        """P35: a question about the price after a discount got no answer."""
+
+        price, discount = (
+            ColumnExpression(column_key=key) for key in ("price", "discount")
+        )
+
+        def number(value: int, **unit: str) -> LiteralExpression:
+            return LiteralExpression(value=value, **{"data_type": "number", **unit})
+
+        def binary(
+            left: Expression,
+            operator: str,
+            right: Expression,
+        ) -> BinaryExpression:
+            return BinaryExpression(
+                operator=operator,
+                left=left,
+                right=right,
+                zero_division="null" if operator == "safe_divide" else None,
+            )
+
+        def after(share: Expression) -> BinaryExpression:
+            return binary(price, "multiply", binary(number(1), "subtract", share))
+
+        whole = number(100, data_type="percentage", unit="percent")
+        off_price = binary(price, "multiply", discount)
+        right = {
+            "price * (1 - discount / 100)": after(
+                binary(discount, "safe_divide", number(100))
+            ),
+            "price * discount / 100": binary(off_price, "safe_divide", number(100)),
+            "price * (100% - discount) / 100%": binary(
+                binary(price, "multiply", binary(whole, "subtract", discount)),
+                "safe_divide",
+                whole,
+            ),
+            "price / 12": binary(price, "safe_divide", number(12)),
+        }
+        # They count 20% as 20, so the answer would be far off.
+        wrong = {
+            "price * discount": off_price,
+            "price * (1 - discount)": after(discount),
+            "price * (1 - discount / 2)": after(
+                binary(discount, "safe_divide", number(2))
+            ),
+        }
+        discount_column = PlanColumn(
+            key="discount",
+            label="Discount",
+            data_type=PlanDataType.PERCENTAGE,
+            unit="percent",
+        )
+        for data_type, unit in (
+            (PlanDataType.CURRENCY, "USD"),
+            (PlanDataType.INTEGER, None),
+        ):
+            price_column = PlanColumn(
+                key="price",
+                label="Price",
+                data_type=data_type,
+                unit=unit,
+            )
+            for name, expression in {**right, **wrong}.items():
+                with self.subTest(name, unit=unit):
+                    result, problems = validate_expression(
+                        expression,
+                        schema={"price": price_column, "discount": discount_column},
+                        path="expression",
+                    )
+                    accepted = not problems and expression_output_matches(
+                        result,
+                        price_column,
+                    )
+
+                    self.assertEqual(accepted, name in right)
+                    # The planner gets another try, so it has to hear what to do.
+                    messages = [problem.message for problem in problems]
+                    if not problems and unit is not None:
+                        messages.append(percentage_hint(result.unit))
+                    if name in wrong and messages:
+                        self.assertIn("by 100", messages[0])
 
 
 class LegacyStepResolutionTests(unittest.TestCase):

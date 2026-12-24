@@ -174,7 +174,8 @@ def _run_stages(recipe: NativeRecipe) -> tuple[pl.DataFrame, list[StepMetrics]]:
             _raise_for_guard(step_id, evaluated[index])
         for step, source_alias, width, index in batch.counts:
             counted = evaluated[index]
-            rows = int(counted.item()) if counted.height else 0
+            counts = counted.row(0, named=True) if counted.height else {}
+            rows = int(counts.get("rows") or 0)
             _check_row_limit(recipe, rows)
             inputs = row_counts.get(source_alias, 0)
             if isinstance(step, JoinStep):
@@ -186,6 +187,7 @@ def _run_stages(recipe: NativeRecipe) -> tuple[pl.DataFrame, list[StepMetrics]]:
                     input_rows=inputs,
                     output_rows=rows,
                     output_columns=width,
+                    tied_rows=int(counts.get("tied_rows") or 0),
                 )
             )
             row_counts[step.output_alias] = rows
@@ -230,7 +232,8 @@ def _run_stages(recipe: NativeRecipe) -> tuple[pl.DataFrame, list[StepMetrics]]:
             row_counts[step.output_alias] = produced.height
             continue
 
-        produced = operation.apply(step, {alias: lazy[alias] for alias in aliases})
+        frames = {alias: lazy[alias] for alias in aliases}
+        produced = operation.apply(step, frames)
         lazy[step.output_alias] = produced
         # A join's ratio is measured against its larger input, which is the one
         # a bad key distribution multiplies.
@@ -243,7 +246,9 @@ def _run_stages(recipe: NativeRecipe) -> tuple[pl.DataFrame, list[StepMetrics]]:
             step,
             source_alias,
             len(produced.collect_schema().names()),
-            produced.select(pl.len().alias("rows")),
+            operation.counts(step, frames)
+            if operation.counts is not None
+            else produced.select(pl.len().alias("rows")),
         )
 
     result = flush(lazy[recipe.result_alias])

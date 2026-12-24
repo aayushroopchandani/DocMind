@@ -117,7 +117,7 @@ def _issue_summaries(values: object) -> tuple[RunIssueSummary, ...]:
 
 
 def _sheet_notes(handles: Sequence[DatasetHandle]) -> list[RunIssueSummary]:
-    """Say which rows don't count and how dates were read, because both can be wrong."""
+    """Say which rows don't count, and how dates and numbers were read."""
 
     notes = []
     for handle in handles:
@@ -152,6 +152,16 @@ def _sheet_notes(handles: Sequence[DatasetHandle]) -> list[RunIssueSummary]:
                     message=f"{unclear.written} can mean two days. It was read as "
                     f"{day.day} {day:%B %Y}. If that's wrong, write your dates like "
                     f"{other_day}.",
+                )
+            )
+        if number := locator.unclear_number:
+            notes.append(
+                RunIssueSummary(
+                    code="unclear_numbers",
+                    message=f'"{number.written}" in {number.cell} can mean '
+                    f"{number.read_as} or {number.other}. It was read as "
+                    f"{number.read_as}. If that's wrong, write your numbers like "
+                    f"{number.other}.",
                 )
             )
     return notes

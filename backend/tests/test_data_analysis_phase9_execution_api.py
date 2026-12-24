@@ -169,8 +169,6 @@ class _StubPreviewReader:
             "row_count": 2,
             "preview_row_count": 2,
             "truncated": False,
-            "privacy_mode": "standard",
-            "redacted_column_keys": [],
             "columns": ["region"],
             "rows": [{"region": "north"}, {"region": "south"}],
         }
@@ -242,7 +240,6 @@ class PreviewContractTests(unittest.TestCase):
                 {
                     "row_count": 10_000,
                     "preview_row_count": MAX_PREVIEW_ROWS + 1,
-                    "privacy_mode": "standard",
                     "columns": ["a"],
                     "rows": [{"a": 1}] * (MAX_PREVIEW_ROWS + 1),
                 }
@@ -255,7 +252,6 @@ class PreviewContractTests(unittest.TestCase):
             {
                 "row_count": 1,
                 "preview_row_count": 1,
-                "privacy_mode": "standard",
                 "columns": ["a"],
                 "rows": [{"a": 1}],
                 "sampling_strategy": "head",
@@ -669,7 +665,6 @@ class ExecutionAPITests(unittest.IsolatedAsyncioTestCase):
             {
                 "row_count": 10,
                 "preview_row_count": MAX_PREVIEW_ROWS + 5,
-                "privacy_mode": "standard",
                 "columns": ["a"],
                 "rows": [{"a": 1}] * (MAX_PREVIEW_ROWS + 5),
             }

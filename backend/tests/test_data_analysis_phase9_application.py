@@ -14,6 +14,7 @@ from __future__ import annotations
 import unittest
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 
 from scripts.data_analysis_agent.runtime.models.patches import (
     PatchApproval,
@@ -58,7 +59,11 @@ from scripts.data_analysis_agent.runtime.patches import (
     verify_receipt,
 )
 from scripts.data_analysis_agent.runtime.patches.cells import CellState
-from scripts.data_analysis_agent.runtime.patches.grid import ResultGrid
+from scripts.data_analysis_agent.runtime.patches.grid import (
+    ResultGrid,
+    header_cell,
+    value_cell,
+)
 from scripts.data_analysis_agent.runtime.placement import (
     PlacementRequest,
     SheetOccupancy,
@@ -366,6 +371,46 @@ class PatchPreviewTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertTrue(preview.sampled)
         self.assertLessEqual(len(preview.rows), 20)
+
+    async def test_a_preview_shows_the_users_own_data(self) -> None:
+        """P38: a column with an email address used to read "[redacted]"."""
+
+        compiled = await compile_result(records=[("ana@example.com", 1.5)])
+
+        preview = build_patch_preview(
+            decision=decision(output_rows=2),
+            columns=COLUMNS,
+            head=compiled.preview_head,
+        )
+
+        self.assertEqual(preview.rows, (("ana@example.com", "1.5"),))
+
+    async def test_a_percentage_looks_the_same_in_the_sheet(self) -> None:
+        """P35: the agent counts 20% as 20, and the sheet showed 2000%."""
+
+        margin = PlanColumn(
+            key="margin",
+            label="Margin %",
+            data_type=PlanDataType.PERCENTAGE,
+            unit="percent",
+        )
+        for value, in_sheet, shown in (
+            (20, 0.2, "20%"),
+            (12.3, 0.123, "12.3%"),
+            (Decimal("-0.5"), -0.005, "-0.5%"),
+            (150.0, 1.5, "150%"),
+            (None, None, None),
+        ):
+            with self.subTest(value):
+                cell = value_cell(value, margin)
+                preview = build_patch_preview(
+                    decision=decision(output_rows=2),
+                    columns=(COLUMNS[0], margin),
+                    head=((header_cell(COLUMNS[0]), header_cell(margin)), (cell, cell)),
+                )
+
+                self.assertEqual(cell.value, in_sheet)
+                self.assertEqual(preview.rows, ((shown, shown),))
 
 
 class ApprovalBindingTests(unittest.IsolatedAsyncioTestCase):

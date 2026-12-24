@@ -6,9 +6,9 @@ from typing import Any, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from .profile import OddCells, SemanticRole
+from .profile import MixedUnits, OddCells, SemanticRole
 
-DATASET_NORMALIZER_VERSION = "1.6.0"
+DATASET_NORMALIZER_VERSION = "1.7.0"
 
 
 def preparation_utc_now() -> datetime:
@@ -67,6 +67,7 @@ class NormalizedColumn(BaseModel):
     semantic_role: SemanticRole = SemanticRole.UNKNOWN
     source_column_keys: tuple[str, ...] = Field(default=(), max_length=64)
     odd_cells: OddCells | None = None
+    mixed_units: MixedUnits | None = None
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 

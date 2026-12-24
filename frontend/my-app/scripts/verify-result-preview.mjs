@@ -1,11 +1,10 @@
 /**
  * Check how a published result sample is presented.
  *
- * The sample arrives already bounded and redacted, so nothing here decides what
- * a user may see — only how it reads. That still matters: a currency column
- * rendered with six decimals, a withheld column rendered as its raw payload, or
- * a truncated result described as complete would each be wrong in a way no type
- * checker catches.
+ * The sample arrives already bounded, so nothing here decides what a user may see
+ * — only how it reads. That still matters: a currency column rendered with six
+ * decimals, an email address rendered as "[redacted]", or a truncated result
+ * described as complete would each be wrong in a way no type checker catches.
  *
  * The fixture mirrors what `build_preview` in
  * `backend/.../execution/results/previews.py` actually emits.
@@ -36,17 +35,12 @@ const PREVIEW = {
   row_count: 3420,
   preview_row_count: 3,
   truncated: true,
-  privacy_mode: "standard",
-  redacted_column_keys: ["contact"],
   columns: ["region", "orders", "revenue", "margin", "opened_on", "contact"],
   rows: [
-    { region: "North", orders: 1204, revenue: 98211.5, margin: 12.5, opened_on: "2026-01-15T00:00:00", contact: "[redacted]" },
-    // Deliberately carries a real value in a withheld column: the backend
-    // redacts before publishing, and the browser must withhold anyway rather
-    // than trust that it did.
+    { region: "North", orders: 1204, revenue: 98211.5, margin: 12.5, opened_on: "2026-01-15T00:00:00", contact: "+49 170 1234567" },
     { region: "South", orders: 87, revenue: 1200, margin: null, opened_on: "2026-02-01T00:00:00", contact: "ana@example.com" },
     // A sparse row: the publisher omits a key when a column had no value.
-    { region: "", orders: 0, revenue: 0, opened_on: null, contact: "[redacted]" },
+    { region: "", orders: 0, revenue: 0, opened_on: null },
   ],
 };
 
@@ -67,7 +61,7 @@ export interface PlanColumn {
 }
 export interface ResultPreview {
   row_count: number; preview_row_count: number; truncated: boolean;
-  privacy_mode: string; redacted_column_keys: string[]; columns: string[];
+  columns: string[];
   rows: Array<Record<string, string | number | boolean | null>>;
 }
 `,
@@ -155,23 +149,15 @@ check("empty text is em-dashed", cellAt(2, "region").text, "—");
 check("a real zero is not muted", cellAt(2, "orders").muted, false);
 check("a real zero shows as zero", cellAt(2, "orders").text, "0");
 
-/* Withheld columns stay withheld, and say so. */
-check("redacted column flagged", table.columns[5].redacted, true);
-check("redacted cell text", cellAt(0, "contact").text, "[redacted]");
-check("redacted cell muted", cellAt(0, "contact").muted, true);
-check("a withheld column never renders a value that slipped through",
-  cellAt(1, "contact").text, "[redacted]");
-checks += 1;
-if (JSON.stringify(table.rows).includes("ana@example.com")) {
-  failures.push("a value in a withheld column reached the rendered table");
-}
-check("redacted count", table.redactedColumnCount, 1);
+/* It's the user's own data, so nothing is hidden (P38 in docs/known-problems.md). */
+check("a phone number is shown", cellAt(0, "contact").text, "+49 170 1234567");
+check("an email address is shown", cellAt(1, "contact").text, "ana@example.com");
 
 /* Dates are reformatted, not echoed as ISO, and stay on the same day. */
 check("a date reads as a date", cellAt(0, "opened_on").text, "Jan 15, 2026");
 const shownAs = (dataType, value) =>
   buildPreviewTable(
-    { ...PREVIEW, columns: ["when"], rows: [{ when: value }], redacted_column_keys: [] },
+    { ...PREVIEW, columns: ["when"], rows: [{ when: value }] },
     [{ key: "when", label: "When", data_type: dataType, unit: null, nullable: false }],
   ).rows[0][0].text;
 check("the first of a month", shownAs("date", "2025-01-01"), "Jan 1, 2025");
@@ -199,7 +185,6 @@ check("empty summary", buildPreviewTable({ ...PREVIEW, row_count: 0, preview_row
 const bare = buildPreviewTable(PREVIEW);
 check("bare labels fall back to keys", bare.columns.map((c) => c.label), PREVIEW.columns);
 check("bare alignment is textual", new Set(bare.columns.map((c) => c.align)).size, 1);
-check("bare redaction still applies", bare.columns[5].redacted, true);
 check("bare numbers still render", cellAtOf(bare, 0, "orders").text, "1,204");
 
 function cellAtOf(t, row, key) {

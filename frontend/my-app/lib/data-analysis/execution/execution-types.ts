@@ -58,6 +58,8 @@ export interface ExecutionMetrics {
   stages_completed: number;
   stages_reused: number;
   duration_ms: number;
+  /** Rows that a top 3 left out, although they are equal to number 3. */
+  tied_rows: number;
 }
 
 /** One logical stage. The checkpoint that lets a worker resume is not sent. */
@@ -101,7 +103,7 @@ export interface ExecutionResponse {
 }
 
 /**
- * A bounded sample of the result, redacted when it was published.
+ * A bounded sample of the result.
  *
  * `rows` is keyed by column key and capped server-side; `truncated` says the
  * result has more rows than the sample shows.
@@ -110,8 +112,6 @@ export interface ResultPreview {
   row_count: number;
   preview_row_count: number;
   truncated: boolean;
-  privacy_mode: string;
-  redacted_column_keys: string[];
   columns: string[];
   rows: Array<Record<string, string | number | boolean | null>>;
 }

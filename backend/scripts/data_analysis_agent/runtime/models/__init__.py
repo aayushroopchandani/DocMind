@@ -24,6 +24,7 @@ from .datasets import (
     SpreadsheetRangeLocator,
     TabularDataset,
     UnclearDate,
+    UnclearNumber,
     UploadedFileLocator,
     tabular_source_version,
 )
@@ -160,6 +161,7 @@ __all__ = [
     "TabularDataset",
     "TokenUsage",
     "UnclearDate",
+    "UnclearNumber",
     "UploadedFileLocator",
     "WorkbookCellType",
     "WorkbookRangeSnapshot",

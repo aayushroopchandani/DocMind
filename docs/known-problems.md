@@ -4,14 +4,14 @@ Checked on 23 December 2026 at commit `5ac7153`, first with a scripted AI and
 then with real Gemini models. [remaining.md](../remaining.md) is mostly about
 Edit mode and covers none of these problems.
 
-**In short:** P1 to P20 are fixed, and so are P31 to P34. With real Gemini, the agent
-got all 16 [data questions](#the-20-test-questions) right, seven times in a row. Sales
-land in the right month. A Total row, an empty row or a word such as `pending` no longer
-spoils an answer. The Approve button works, and a question without an answer says why.
+**In short:** P1 to P20 are fixed, and so are P31 to P38. With real Gemini, the agent
+got all 16 [data questions](#the-20-test-questions) right, nine times in a row. Sales
+land in the right month, "5 million" is 5000000, and a top 3 has 3 rows. A Total row, an
+empty row or a word such as `pending` no longer spoils an answer. If the agent has to
+guess or leaves something out, the panel says so.
 
-**Watch out:** some amounts are still read wrong without a warning, such as "5 million" as
-5 ([P35](#p35-5-million-counts-as-5)) and `1.200` in a European CSV file as 1.2
-([P36](#p36-european-numbers-in-a-csv-file)).
+**Still missing:** every answer is a table. Sentences and charts come in
+[step 3](#step-3-not-built-yet), and PDFs in [step 4](#step-4-pdfs).
 
 Each problem is marked **Tested** (seen happening) or **Read** (found in the
 code, not run).
@@ -51,10 +51,10 @@ Work from top to bottom. Tick a box when the problem is fixed and has a test.
 - [x] [P18. The suggestion buttons don't work](#p18-the-suggestion-buttons-dont-work)
 - [x] [P19. Failed runs say "Completed"](#p19-failed-runs-say-completed)
 - [x] [P20. The page opens without signing in](#p20-the-page-opens-without-signing-in)
-- [ ] [P35. "5 million" counts as 5](#p35-5-million-counts-as-5)
-- [ ] [P36. European numbers in a CSV file](#p36-european-numbers-in-a-csv-file)
-- [ ] [P37. "Top 3" shows every row](#p37-top-3-shows-every-row)
-- [ ] [P38. Order numbers show as "[redacted]"](#p38-order-numbers-show-as-redacted)
+- [x] [P35. "5 million" counts as 5](#p35-5-million-counts-as-5)
+- [x] [P36. European numbers in a CSV file](#p36-european-numbers-in-a-csv-file)
+- [x] [P37. "Top 3" shows every row](#p37-top-3-shows-every-row)
+- [x] [P38. Order numbers show as "[redacted]"](#p38-order-numbers-show-as-redacted)
 
 **Step 3: not built yet**
 
@@ -68,6 +68,7 @@ Work from top to bottom. Tick a box when the problem is fixed and has a test.
 - [ ] [P25. Docling isn't installed](#p25-docling-isnt-installed)
 - [ ] [P26. A fifth PDF is refused](#p26-a-fifth-pdf-is-refused)
 - [ ] [P27. One source per question](#p27-one-source-per-question)
+- [ ] [P39. European numbers in a PDF](#p39-european-numbers-in-a-pdf)
 
 **Setup**
 
@@ -132,7 +133,7 @@ in P11, and one was still running when the test stopped.
 - **Why:** before it contacted the AI, LangChain unfolded the whole plan format.
   The format refers to itself in many places, so that takes about 62 trillion
   steps.
-- **What changed:** `JsonPlanner` in [`planner.py:233`](../backend/scripts/data_analysis_agent/runtime/planning/planner.py#L233)
+- **What changed:** `JsonPlanner` in [`planner.py:241`](../backend/scripts/data_analysis_agent/runtime/planning/planner.py#L241)
   asks the model for JSON directly. `PlanProposal` still checks every reply and
   refuses a bad one.
 
@@ -185,7 +186,7 @@ in P11, and one was still running when the test stopped.
 - **Why:** the plan used `compose_response`, a step that nothing can run yet.
 - **What changed:** Gemini is only offered steps that can run. The step is gone
   from [`capabilities.py:15`](../backend/scripts/data_analysis_agent/runtime/models/capabilities.py#L15)
-  and hidden in [`planner.py:165`](../backend/scripts/data_analysis_agent/runtime/planning/planner.py#L165).
+  and hidden in [`planner.py:173`](../backend/scripts/data_analysis_agent/runtime/planning/planner.py#L173).
   [P21](#p21-written-answers) brings it back.
 
 ### Tests and results for P2 to P6
@@ -339,9 +340,9 @@ P7, P8 and P31, which stopped some of these, are fixed now.
   - Rooms 2, 10 and "14a" now stay in that order, as in a spreadsheet.
 - **Checked with real Gemini:** 39 questions about sheets with odd cells. Every total,
   average, list and count was right. Before the fix, only 4 of the first 18 were. Questions
-  about the highest sales have the right row on top, but show the others too
-  ([P37](#p37-top-3-shows-every-row)). In the real page, a sheet with `pending`, `#DIV/0!`,
-  "Lobby" and an empty row gave the right totals.
+  about the highest sales had the right row on top, but showed the others too, which is
+  fixed since [P37](#p37-top-3-shows-every-row). In the real page, a sheet with `pending`,
+  `#DIV/0!`, "Lobby" and an empty row gave the right totals.
 - **Good to know:** in a sheet, more than half of the cells decide if a column holds
   numbers, dates or yes/no. In a PDF, at least 90% have to agree.
 - **Tests:** [`test_data_analysis_odd_cells.py`](../backend/tests/test_data_analysis_odd_cells.py),
@@ -510,50 +511,98 @@ P7, P8 and P31, which stopped some of these, are fixed now.
 
 ### P35. "5 million" counts as 5
 
-**Tested** with a scripted AI.
+**Fixed** on 24 December 2026.
 
-- **What happens:** the agent skips words and signs next to a number. "5 million" counts
-  as 5, and "€200" is added to "$100" as if they were the same. A cell with "20%" as text
-  counts as 20, while a real percentage cell holds 0.2.
-- **Where:** `read_number` in [`inference.py:313`](../backend/scripts/data_analysis_agent/analysis/services/profiling/inference.py#L313)
-- **Fix:** multiply by the word, and tell the user when one column mixes currencies or
-  percentages.
+- **What happened:** the agent skipped words and signs next to a number. "5 million"
+  counted as 5, and "€200" was added to "$100" as if they were the same.
+- **What changed:** the numbers are read together with what stands next to them
+  ([`written_numbers.py`](../backend/scripts/data_analysis_agent/written_numbers.py)).
+  - **Words count:** thousand, lakh, million, crore and billion, and also "$5M". In a
+    column called "Sales (million)", "5 million" stays 5.
+  - **Mixed currencies** are still added up, but the panel says so: "Sales" has different
+    currencies, such as "$100" and "€200" in B3. Nothing was converted, so they count as
+    100 and 200. Cells that only show a currency count too
+    ([`sheet_numbers.py`](../backend/scripts/data_analysis_agent/runtime/services/sheet_numbers.py)).
+  - **Percentages:** a cell that shows 20% holds 0.2, while the text "20%" counted as 20.
+    In one column, both count as 20 now.
+- **Fixed as well:**
+  - "What is the price after the discount?" got no answer if the discount was in percent.
+  - A column "Sales ($)" turned the units sold in the next column into dollars.
+  - For [Edit mode](#p14-approved-plans-never-start), which can't change the sheet yet:
+    a margin of 20% would have been written as 2000%.
+- **Checked with real Gemini:** 15 questions about such sheets, all with the right numbers.
+  "What is the total price after the discount?" was added up in 7 of 8 tries. The eighth
+  answer listed the right price of every item instead.
+- **Good to know:**
+  - The letters k, m and b only count next to a currency, because 18K is also gold.
+  - Only $, €, £ and ₹ are known. An amount such as "¥500" or "CHF 500" counts as an empty
+    cell, and the panel names it.
+  - In a column called "Discount" with nothing but percentage cells, 10% stays 0.1, as in
+    a formula.
+- **Tests:** [`test_data_analysis_written_numbers.py`](../backend/tests/test_data_analysis_written_numbers.py)
+  and `WholeAnswerPathTests` in [`test_data_analysis_answer_path.py`](../backend/tests/test_data_analysis_answer_path.py).
 
 ### P36. European numbers in a CSV file
 
-**Tested** by reading a small file.
+**Fixed** on 24 December 2026, and checked by importing a file in the real page.
 
-- **What happens:** `1.200` becomes 1.2, while `1.300,50` in the same column becomes
-  1300.5. The total is wrong, and nothing says so.
-- **Where:** [`csv_reader.py:55`](../backend/scripts/data_analysis_agent/spreadsheet_io/csv_reader.py#L55)
-  reads every cell on its own.
-- **Fix:** let the whole column show whether the dot or the comma marks the decimals, as
-  [P31](#p31-dates-are-read-wrong) does for dates.
+- **What happened:** `1.200` became 1.2, while `1.300,50` in the same column became
+  1300.5. The total was wrong, and nothing said so.
+- **What changed:** the whole column shows if the comma or the dot marks the decimals
+  ([`csv_reader.py`](../backend/scripts/data_analysis_agent/spreadsheet_io/csv_reader.py)).
+  If it doesn't, the other columns do. If nothing in the file shows it, a message right
+  after the import says how the number was read: "1.200" in D2 can mean 1200 or 1.2. It
+  was read as 1200.
+- **In a sheet:** numbers that are stored as text are read the same way, and the message
+  is in the panel.
+- **Checked with real Gemini:** the total of `1.200`, `1.300,50` and `950` was 3450.5. In
+  the real page, a file with `1.200`, `12.500` and `950` showed the message.
+- **Good to know:** a file with only one column and decimal commas is still split in two,
+  because the comma also separates columns.
+- **Tests:** [`test_data_analysis_spreadsheet_io.py`](../backend/tests/test_data_analysis_spreadsheet_io.py)
+  and [`test_data_analysis_written_numbers.py`](../backend/tests/test_data_analysis_written_numbers.py).
 
 ### P37. "Top 3" shows every row
 
-**Tested** with real Gemini.
+**Fixed** on 24 December 2026, and checked in the real page.
 
-- **What happens:** "Show the 3 highest sales" and "Which order had the highest sales?"
-  put the right rows on top, but show all the others below them.
-- **Why:** a plan can sort, but it has no step that keeps only the first rows.
-- **Fix:** add such a step to [`plans.py`](../backend/scripts/data_analysis_agent/runtime/models/plans.py)
-  and to the engine.
+- **What happened:** "Show the 3 highest sales" and "Which order had the highest sales?"
+  put the right rows on top, but showed all the others below them.
+- **What changed:** plans have a new step that keeps only the first rows
+  (`TopRowsStep` in [`plans.py`](../backend/scripts/data_analysis_agent/runtime/models/plans.py)).
+  It also works for each group, such as the best product in every region, and for "the
+  first 5 rows".
+- **Equal values:** "the highest" shows all rows that share first place. "Top 3" has
+  exactly 3 rows, and the panel says: 1 more row has the same "Sales" as number 3 and was
+  left out.
+- **Checked with real Gemini:** 13 questions, such as the second highest sale, the best
+  product of every region and the last 2 rows. All were right, and "highest first" still
+  shows every region.
+- **Good to know:** a row without a value is neither the highest nor the lowest.
+- **Tests:** [`test_data_analysis_top_rows.py`](../backend/tests/test_data_analysis_top_rows.py)
+  and `WholeAnswerPathTests` in [`test_data_analysis_answer_path.py`](../backend/tests/test_data_analysis_answer_path.py).
 
 ### P38. Order numbers show as "[redacted]"
 
-**Tested** with a scripted AI.
+**Fixed** on 24 December 2026, and checked in the real page.
 
-- **What happens:** order numbers such as `A-1001` in a column called "Order ID", phone
-  numbers and email addresses show as "[redacted]" in the result, although they come from
-  the user's own sheet.
-- **Where:** [`previews.py`](../backend/scripts/data_analysis_agent/runtime/execution/results/previews.py)
-  uses the privacy check that is meant for what the AI gets to see.
-- **Fix:** hide these values from the AI only.
+- **What happened:** order numbers such as `A-1001` in a column called "Order ID", phone
+  numbers and email addresses showed as "[redacted]" in the result, although they came
+  from the user's own sheet.
+- **What changed:** a result shows them as they are ([`previews.py`](../backend/scripts/data_analysis_agent/runtime/execution/results/previews.py)).
+  Only the user who asked can see it.
+- **The AI still doesn't get them.** What it sees goes through the privacy check as
+  before, and a test makes sure of that.
+- **Checked with real Gemini:** "Show all orders from the North region" and "Which customer
+  email has the highest sales?" were right, with the phone numbers and emails as typed.
+- **Good to know:** answers from before this fix keep "[redacted]". Ask again to get a
+  new one.
+- **Tests:** [`test_data_analysis_phase9_durability.py`](../backend/tests/test_data_analysis_phase9_durability.py),
+  [`test_data_analysis_phase9_application.py`](../backend/tests/test_data_analysis_phase9_application.py)
+  and `WholeAnswerPathTests` in [`test_data_analysis_answer_path.py`](../backend/tests/test_data_analysis_answer_path.py).
 
-All [20 questions](#the-20-test-questions) now give a correct answer or a clear message.
-P35 to P38 turned up while fixing P32. **Step 2 is done when** they are fixed too, but
-step 3 doesn't have to wait for them.
+**Step 2 is done.** All [20 questions](#the-20-test-questions) give a correct answer or a
+clear message. P35 to P38 turned up while fixing P32, and they are fixed as well.
 
 ---
 
@@ -567,14 +616,17 @@ table. Then turn `compose_response` back on:
 
 1. Let the engine run it ([`contracts.py:32`](../backend/scripts/data_analysis_agent/runtime/execution/contracts.py#L32)).
 2. Offer it again ([`capabilities.py:15`](../backend/scripts/data_analysis_agent/runtime/models/capabilities.py#L15)).
-3. In [`planner.py`](../backend/scripts/data_analysis_agent/runtime/planning/planner.py#L165), take
+3. In [`planner.py`](../backend/scripts/data_analysis_agent/runtime/planning/planner.py#L173), take
    `ComposeResponseStep` off the hidden steps and "written answers" off the list of
    things the agent can't do.
 
+If an AI writes the sentence, hide private values from it first. Since
+[P38](#p38-order-numbers-show-as-redacted), a result shows phone numbers and emails.
+
 ### P22. Charts
 
-**Read.** The plan format for charts exists ([`plans.py:739`](../backend/scripts/data_analysis_agent/runtime/models/plans.py#L739))
-but is switched off ([`capabilities.py:42`](../backend/scripts/data_analysis_agent/runtime/models/capabilities.py#L42)),
+**Read.** The plan format for charts exists ([`plans.py:759`](../backend/scripts/data_analysis_agent/runtime/models/plans.py#L759))
+but is switched off ([`capabilities.py:43`](../backend/scripts/data_analysis_agent/runtime/models/capabilities.py#L43)),
 and the frontend has no chart library.
 
 Draw each chart from the finished result table, so no new calculation is needed.
@@ -587,7 +639,7 @@ That takes:
 
 ### P23. The full result
 
-**Read.** The page only gets the first 20 rows ([`previews.py:30`](../backend/scripts/data_analysis_agent/runtime/execution/results/previews.py#L30)),
+**Read.** The page only gets the first 20 rows ([`previews.py:29`](../backend/scripts/data_analysis_agent/runtime/execution/results/previews.py#L29)),
 and there is no way to open or download the rest. Each question also starts from
 zero, so a follow-up like "now only North" has nothing to build on.
 
@@ -644,6 +696,18 @@ allows 4 PDFs ([`settings.py:49`](../backend/config/settings.py#L49)).
 **Read.** A question sends either the open sheet or one PDF
 ([`analysis-run-provider.tsx:373`](../frontend/my-app/components/data-analysis/analysis-run-provider.tsx#L373)),
 so the agent can't compare the two. Leave this until charts work for both.
+
+### P39. European numbers in a PDF
+
+**Tested** by reading single numbers.
+
+- **What happens:** in a table from a PDF, `1.300,50` becomes 1.3005 and `12,50` becomes
+  1250. "$200" loses its sign, so the panel can't warn about mixed currencies as in
+  [P35](#p35-5-million-counts-as-5).
+- **Where:** `_parse_scalar` in [`table_extractor.py:386`](../backend/scripts/data_analysis_agent/extraction/utils/table_extractor.py#L386)
+  reads every cell on its own.
+- **Fix:** use [`written_numbers.py`](../backend/scripts/data_analysis_agent/written_numbers.py)
+  for the whole column, as the sheets do since [P36](#p36-european-numbers-in-a-csv-file).
 
 **Step 4 is done when** a table from a PDF becomes a chart.
 
@@ -775,4 +839,8 @@ numbers matched a separate calculation. Questions 17 to 20 were buttons in the p
 - **After fixing P32:** the 16 data questions again, 39 questions about sheets with odd
   cells, and two by clicking in the real page. With repeats, that took 247 small AI calls
   and cost about $0.74.
+- **After fixing P35 to P38:** the 16 data questions twice, 31 questions about units,
+  European numbers, top lists and private values, and an imported file, a top list and
+  Edit mode by clicking in the real page. With repeats, that took 245 small AI calls and
+  cost about $0.81.
 - **Not checked:** the real database and file storage, and signed-in use.

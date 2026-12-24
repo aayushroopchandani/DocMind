@@ -544,6 +544,14 @@ class PlannedTypeTests(unittest.IsolatedAsyncioTestCase):
         key = {"column_key": self.sheet.key(label), "direction": "descending"}
         return {"kind": "sort_rows", "keys": [key]}
 
+    def _highest(self, label: str, *, per: str | None = None) -> dict[str, Any]:
+        return {
+            "kind": "top_rows",
+            "order_by": self._sorted_by(label)["keys"],
+            "limit": 1,
+            "group_by": [self.sheet.key(per)] if per else [],
+        }
+
     def _profit(self) -> dict[str, Any]:
         return {
             "kind": "derive_column",
@@ -576,6 +584,8 @@ class PlannedTypeTests(unittest.IsolatedAsyncioTestCase):
                 {"Sales"},
             ),
             ("in order", [self._sorted_by("Sales")], {"Sales"}),
+            ("the highest", [self._highest("Sales")], {"Sales"}),
+            ("the highest per room", [self._highest("Sales", per="Room")], {"Sales"}),
             ("over 100", [self._compare("Sales", "greater_than", 100)], {"Sales"}),
             ("two columns that need each other", [self._profit()], {"Sales", "Costs"}),
             ("turned into numbers", [cast], {"Sales"}),

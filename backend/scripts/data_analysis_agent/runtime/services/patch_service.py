@@ -388,7 +388,6 @@ class PatchService:
                 decision=decision,
                 columns=result.columns,
                 head=compiled.preview_head,
-                privacy_mode=run.privacy_mode,
             ),
             context_hash=context.context_hash,
             reservation_id=reservation.reservation_id,

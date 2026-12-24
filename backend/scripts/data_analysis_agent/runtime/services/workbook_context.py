@@ -39,6 +39,7 @@ from .artifacts import (
     CreateArtifactVersion,
 )
 from .sheet_dates import SheetDates, cell_kind, date_names, read_dates
+from .sheet_numbers import with_clear_numbers
 from .sheet_tables import goes_on_below, total_rows
 
 
@@ -456,6 +457,9 @@ def _snapshot_to_tabular(
         raise WorkbookContextTooLargeError(
             "spreadsheet dataset exceeds the column limit"
         )
+    # This tells which cells the page sent, so it comes before any change to them.
+    snapshot_hash = canonical_snapshot_hash(snapshot)
+    snapshot, unclear_number = with_clear_numbers(snapshot)
     headers = _headers(snapshot, locale=context.locale)
     # A selected range is explicit user scope. For an automatic used-range
     # snapshot, hidden cells remain in the immutable workbook artifact but are
@@ -523,7 +527,7 @@ def _snapshot_to_tabular(
         worksheet_id=context.worksheet_id,
         worksheet_name=context.worksheet_name,
         range_a1=snapshot.range_a1,
-        snapshot_hash=canonical_snapshot_hash(snapshot),
+        snapshot_hash=snapshot_hash,
         hidden_rows_excluded=(
             0 if explicit_scope else len(snapshot.hidden_rows)
         ),
@@ -533,6 +537,7 @@ def _snapshot_to_tabular(
         total_rows_excluded=len(totals),
         may_belong_above=may_belong_above,
         unclear_date=dates.unclear,
+        unclear_number=unclear_number,
         row_blocks=_row_blocks(snapshot, included_rows),
     )
     title = (

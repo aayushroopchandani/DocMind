@@ -18,7 +18,7 @@ from ..models.expressions import (
     Expression,
     NullCheckExpression,
 )
-from ..models.plans import AnalysisPlan, FilterRowsStep
+from ..models.plans import AnalysisPlan, FilterRowsStep, TopRowsStep
 from ..models import (
     AnalysisEventType,
     AnalysisRun,
@@ -1379,9 +1379,14 @@ class DurableAnalysisWorker:
             return
 
         summary = {**(summary or {}), **_execution_linkage(outcome)}
-        if outcome.row_count == 0:
+        if outcome.row_count == 0 or outcome.tied_rows:
             notes = summary.get("warnings_summary", current.warnings_summary)
-            summary["warnings_summary"] = (_empty_result_note(plan), *notes)[:100]
+            note = (
+                _tied_rows_note(plan, outcome.tied_rows)
+                if outcome.tied_rows
+                else _empty_result_note(plan)
+            )
+            summary["warnings_summary"] = (note, *notes)[:100]
         await self._state_machine.transition(
             user_id=run.user_id,
             run_id=run.run_id,
@@ -1671,6 +1676,26 @@ def _empty_result_note(plan: AnalysisPlan) -> RunIssueSummary:
             "No missing values were found."
             if conditions and all(map(_finds_empty_cells, conditions))
             else "No rows in your data match this question."
+        ),
+    )
+
+
+def _tied_rows_note(plan: AnalysisPlan, count: int) -> RunIssueSummary:
+    """Say that a top 3 could also have shown other rows, because they are equal."""
+
+    step = next(step for step in reversed(plan.steps) if isinstance(step, TopRowsStep))
+    labels = {column.key: f'"{column.label}"' for column in step.expected_schema}
+    values = " and ".join(labels[key.column_key] for key in step.order_by)
+    place = f"number {step.limit}"
+    if step.group_by:
+        place += " in " + " and ".join(labels[key] for key in step.group_by)
+    return RunIssueSummary(
+        code="tied_rows",
+        message=(
+            f"1 more row has the same {values} as {place} and was left out."
+            if count == 1
+            else f"{count} more rows have the same {values} as {place} and were left "
+            "out."
         ),
     )
 
