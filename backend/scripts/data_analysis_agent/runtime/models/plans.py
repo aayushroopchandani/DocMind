@@ -42,7 +42,8 @@ LEGACY_PLAN_VERSION = "1.0"
 # 2.8.0 lets the planner choose a bar or a line chart for the result (P22).
 # 2.9.0 adds how to read a follow-up question (P23). Only a follow-up question gets
 # that paragraph: every other question is sent with the text of 2.8.0.
-PLANNER_PROMPT_VERSION = "2.9.0"
+# 2.10.0 adds area, pie and scatter charts and histograms to the chart field (P45).
+PLANNER_PROMPT_VERSION = "2.10.0"
 # 2.1.0 unifies the literal/compatibility rules onto planning/type_system.py and
 # adds the Phase 9.1.3 selective early-approval reasons.
 PLAN_VALIDATOR_VERSION = "2.1.0"
@@ -1010,13 +1011,13 @@ class PlanChart(BaseModel):
     step.
     """
 
-    # "bar" or "line". Or a type that can't be drawn yet, such as "pie", so that the
-    # user can be told.
+    # "bar", "line", "area", "pie", "scatter" or "histogram". Or a type that can't be
+    # drawn yet, such as "heatmap", so that the user can be told.
     type: str = Field(min_length=1, max_length=40)
-    # Columns of the result, by key or by label.
+    # Columns of the result, by key or by label. A histogram has no y: it counts x.
     x: str | None = Field(default=None, max_length=240)
     y: tuple[str, ...] = Field(default=(), max_length=12)
-    # A column that splits the rows into several lines or groups of bars.
+    # A column that splits the rows into several colors.
     series: str | None = Field(default=None, max_length=240)
 
     model_config = ConfigDict(extra="ignore", frozen=True, str_strip_whitespace=True)

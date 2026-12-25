@@ -111,7 +111,7 @@ def find_facts(
             names = _group_names(frame, clear, map(history.column_for, group_by))
         case source:
             filtered_from = history.filtered_from()
-            amounts = [key for key in numbers if not _names_a_row(clear[key])]
+            amounts = [key for key in numbers if not names_a_row(clear[key])]
             dates = [key for key in clear if clear[key].data_type in TEMPORAL_TYPES]
             ranking = history.ranking(
                 [*amounts, *dates],
@@ -355,7 +355,7 @@ def _sheet_names(
         for column in source.columns
         if (name := history.column_for(column.key)) in clear
         and name != number
-        and _names_a_row(clear[name])
+        and names_a_row(clear[name])
     }
     if not names:
         return ()
@@ -366,7 +366,7 @@ def _sheet_names(
     return ()
 
 
-def _names_a_row(column: PlanColumn) -> bool:
+def names_a_row(column: PlanColumn) -> bool:
     """Return whether a column of a sheet can be a name, and not an amount."""
 
     if column.data_type is PlanDataType.STRING or column.data_type in TEMPORAL_TYPES:
@@ -385,4 +385,5 @@ __all__ = [
     "clean_label",
     "clear_columns",
     "find_facts",
+    "names_a_row",
 ]

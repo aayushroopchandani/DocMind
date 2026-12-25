@@ -169,7 +169,12 @@ export interface ChartSeries {
   data_type: PlanDataType | null;
 }
 
-/** One place along the bottom of a line chart, or one group of bars. */
+/**
+ * One place along the bottom, one group of bars, one slice or one dot.
+ *
+ * In a histogram it is one group: `x` and `at` are where the group starts, and its
+ * number is how many rows it holds.
+ */
 export interface ChartPoint {
   /** The label, as the table has it. `null` is an empty cell. */
   x: string | number | boolean | null;
@@ -177,25 +182,50 @@ export interface ChartPoint {
   at: number;
   /** One number for each color. `null` is a gap, never a 0. */
   values: Array<number | null>;
+  /** Only a slice of a pie: its part of the whole in percent. They add up to 100. */
+  share?: number | null;
+  /** Only a dot of a scatter chart: what its row is called, such as the product. */
+  name?: string | number | boolean | null;
 }
 
+/** The types of chart that the page draws. P45 added the last four. */
+export type ChartType = "bar" | "line" | "area" | "pie" | "scatter" | "histogram";
+
 /**
- * The chart under the result table (P22).
+ * The chart under the result table (P22, and P45 for more types).
  *
  * The backend has checked it and taken every number from the full result, so the page
- * calculates nothing. `notes` say what the chart leaves out, such as "The 20 highest
- * of 45."
+ * calculates nothing. `notes` say what the chart leaves out or does differently, such
+ * as "The 20 highest of 45." A field with a `?` is only sent for the types that have it.
  */
 export interface ResultChart {
-  type: "bar" | "line";
+  type: ChartType;
   title: string;
   x_label: string;
   x_type: PlanDataType;
+  /** A scatter chart and a histogram have numbers along the bottom, with a unit. */
+  x_unit?: string | null;
   value_type: PlanDataType;
   value_unit: string | null;
+  /** What the numbers are, for the scale of a scatter chart or a histogram. */
+  value_label?: string | null;
   series: ChartSeries[];
   points: ChartPoint[];
   notes: string[];
+  /** Areas in several colors lie on top of each other: their top is the sum. */
+  stacked?: boolean;
+  /** A pie: the whole that its slices are parts of. */
+  total?: number | null;
+  /**
+   * A pie: how many rows of the table its last slice adds up, as "Other". That slice
+   * has a name of the backend's, which is no value of the x column.
+   */
+  rest?: number;
+  /** A histogram: how wide each group is. */
+  group_width?: number | null;
+  /** A scatter chart: the column that names a dot, such as "Product". */
+  name_label?: string | null;
+  name_type?: PlanDataType | null;
 }
 
 export interface ExecutionChartResponse {
@@ -204,7 +234,7 @@ export interface ExecutionChartResponse {
   content_hash: string | null;
   /** `null` if this answer has no chart. */
   chart: ResultChart | null;
-  /** Why not, if the user should hear it: "Pie charts aren't available yet." */
+  /** Why not, if the user should hear it: "Heatmaps aren't available yet." */
   reason: string | null;
 }
 

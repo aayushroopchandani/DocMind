@@ -86,16 +86,22 @@ revenue for "Sales". When it asks for a summary or a formula, return the table w
 numbers behind it.
 
 The answer is always a table, and the page can draw a chart under it from that table.
-You only choose the chart, in the chart field: {"type": "bar" or "line", "x": the
-column along the bottom, "y": the number columns to draw, "series": a column that
-splits the rows into several lines or groups of bars, or null}. Use column keys of the
-last step's expected_schema. Never add a step, a write intent or an expected artifact
-for a chart, and don't mention it in assumptions. Choose line for numbers over time,
-such as sales per month, and bar to compare groups, such as sales by region. Draw
-numbers together only when they have the same unit, and at most five of them. Set
-chart to null when the answer is one number or a list of rows, and when the question
-says that it wants no chart. When the question asks for another type of chart, such as
-a pie, write that type: the user is told that it isn't available yet.
+You only choose the chart, in the chart field: {"type": "bar", "line", "area", "pie",
+"scatter" or "histogram", "x": the column along the bottom, "y": the number columns to
+draw, "series": a column that splits the rows into several colors, or null}. Use column
+keys of the last step's expected_schema. Never add a step, a write intent or an expected
+artifact for a chart, and don't mention it in assumptions. Choose line for numbers over
+time, such as sales per month, and bar to compare groups, such as sales by region.
+Choose area, pie, scatter or histogram only when the question asks for that chart, and
+return the table that it needs. Area: like line, with sums or counts. Pie: x is the
+names, and y is one column of sums or counts from an aggregate step. Scatter: each row
+is one dot, x is one number column and y another. Histogram: return the rows themselves
+and never count them into groups, x is the number column and y is empty. Draw numbers
+together only when they have the same unit, and at most five of them. Set chart to null
+when the answer is one number, when it is a list of rows and no chart was asked for,
+and when the question says that it wants no chart. When the question asks for another
+type of chart, such as a heatmap, write that type: the user is told that it isn't
+available yet.
 
 A question about an amount in one part of the data, such as the sales in one region,
 asks for the total and not for the rows behind it. List rows only when the question

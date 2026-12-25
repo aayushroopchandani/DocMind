@@ -83,6 +83,12 @@
   --chart-3: #00a888;
   --chart-4: #d28e05;
   --chart-5: #e24d8b;
+  /*
+   * The slice of a pie that adds up its smallest names. A gray, so that it reads as
+   * "the rest" and not as one more name. It was checked beside the blue and the yellow,
+   * which are its only neighbours.
+   */
+  --chart-other: #737373;
   --radius: 0.75rem;
   --sidebar: oklch(0.12 0 0);
   --sidebar-foreground: oklch(0.985 0 0);

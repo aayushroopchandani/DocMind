@@ -915,11 +915,13 @@ class WholeFollowUpPathTests(unittest.TestCase):
     def test_the_follow_up_can_ask_for_bars_after_a_pie(self) -> None:
         pie, bars = self.answers["a pie"]["chart"], self.answers["bars after a pie"]["chart"]
 
-        self.assertEqual(
-            (pie["chart"], pie["reason"]),
-            (None, "Pie charts aren't available yet. Bar and line charts are."),
-        )
+        self.assertEqual((pie["chart"]["type"], pie["reason"]), ("pie", None))
         self.assertEqual((bars["chart"]["type"], bars["reason"]), ("bar", None))
+        # The same four regions and totals, first as parts of a whole.
+        self.assertEqual(
+            sorted((point["x"], *point["values"]) for point in pie["chart"]["points"]),
+            sorted((point["x"], *point["values"]) for point in bars["chart"]["points"]),
+        )
 
     def test_a_follow_up_is_calculated_again_from_the_sheet(self) -> None:
         """It never reads the earlier result, so that one can be gone by then."""

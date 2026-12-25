@@ -262,7 +262,7 @@ class ExecutionChartResponse(BaseModel):
     content_hash: str | None
     #: None if this answer has no chart.
     chart: ResultChart | None
-    #: Why not, if the user should hear it: "Pie charts aren't available yet."
+    #: Why not, if the user should hear it: "Heatmaps aren't available yet."
     reason: str | None
 
     model_config = ConfigDict(extra="forbid", frozen=True)

@@ -89,13 +89,15 @@ def _totals(
     typed: str = "date",
     order: str | None = None,
     cast_to: str | None = None,
+    function: str = "sum",
 ) -> dict[str, Any]:
     """Add up the numbers per group, as real Gemini writes it.
 
     `per="month"` makes a column with the month of the date first. `order` sorts the
     totals: "ascending" or "descending". `cast_to="period"` writes the month the way
     real Gemini did when it was asked for P22: a cast around date_trunc, so the month
-    is a label such as "2025-01", and the months sorted.
+    is a label such as "2025-01", and the months sorted. `function="mean"` makes
+    averages instead of totals, under the same names.
     """
 
     by_label = {item["label"]: item for item in sheet["columns"]}
@@ -148,7 +150,7 @@ def _totals(
             "metrics": [
                 {
                     "input_column_key": by_label[name]["key"],
-                    "function": "sum",
+                    "function": function,
                     "output_column": total,
                 }
                 for name, total in zip(numbers, totals)
@@ -266,6 +268,8 @@ def _points(chart: ResultChart | None) -> list[tuple[Any, ...]]:
     return [(point.x, *point.values) for point in chart.points]
 
 
+# What a user reads when a type of chart isn't built yet.
+_AVAILABLE = "Bar, line, area, pie and scatter charts are, and histograms too."
 _BY_REGION = _columns(region="string", total_sales="decimal")
 _BARS = _chart("bar", "region", "total_sales")
 _BY_MONTH = _columns(month="date", total_sales="decimal")
@@ -885,16 +889,18 @@ class ChartRuleTests(unittest.TestCase):
         rows = [("North", 1), ("South", 2)]
 
         for question, kind, reason in (
-            ("Show sales by region", "pie", "Pie charts aren't"),
-            ("Show sales by region", "Pie chart", "Pie charts aren't"),
-            ("Show sales by region", "stacked area", "Area charts aren't"),
             ("Show sales by region", "heat map", "Heatmaps aren't"),
+            ("Show sales by region", "Heatmap", "Heatmaps aren't"),
             ("Show sales by region", "box_plot", "Box plots aren't"),
+            ("Show sales by region", "bubble chart", "Bubble charts aren't"),
+            ("Show sales by region", "radar", "Radar charts aren't"),
+            ("Show sales by region", "treemap", "Treemaps aren't"),
+            ("Show sales by region", "funnel", "Funnel charts aren't"),
+            ("Show sales by region", "waterfall", "Waterfall charts aren't"),
             # The planner drew bars, but the question asks for something else.
-            ("Show sales by region as a pie chart", "bar", "Pie charts aren't"),
-            ("Show sales by region as a Pie", "bar", "Pie charts aren't"),
-            ("Make a scatter plot of sales", "line", "Scatter charts aren't"),
-            ("Show a histogram of the sales", "bar", "Histograms aren't"),
+            ("Show sales by region as a box plot", "bar", "Box plots aren't"),
+            ("Show sales by region in a Bubble Chart", "bar", "Bubble charts aren't"),
+            ("Show a tree map of the sales", "bar", "Treemaps aren't"),
             ("Show a Heat Map of the sales", None, "Heatmaps aren't"),
             # The types of P45 that need Python.
             ("Show sales by region", "correlation_matrix", "Correlation matrices aren't"),
@@ -913,9 +919,7 @@ class ChartRuleTests(unittest.TestCase):
 
                 self.assertEqual(
                     _draw(question, choice, _BY_REGION, rows),
-                    ChartAnswer(
-                        reason=f"{reason} available yet. Bar and line charts are."
-                    ),
+                    ChartAnswer(reason=f"{reason} available yet. {_AVAILABLE}"),
                 )
 
     def test_a_word_of_the_sheet_is_no_type_of_chart(self) -> None:
@@ -1165,11 +1169,15 @@ class ChartFieldTests(unittest.TestCase):
         )
         # The chart step stays hidden: it would become the result.
         self.assertNotIn("VisualizationStep", contract["$defs"])
-        self.assertIn('"type": "bar" or "line"', PLANNER_SYSTEM_PROMPT)
+        self.assertIn(
+            '{"type": "bar", "line", "area", "pie",\n"scatter" or "histogram"',
+            PLANNER_SYSTEM_PROMPT,
+        )
         self.assertNotIn("does not provide Python, charts", PLANNER_SYSTEM_PROMPT)
+        # P45 changed what the planner is told, so its plans have a new version.
         self.assertGreaterEqual(
             tuple(int(part) for part in PLANNER_PROMPT_VERSION.split(".")),
-            (2, 8, 0),
+            (2, 10, 0),
         )
 
 
@@ -1234,6 +1242,7 @@ class ChartRouteTests(unittest.IsolatedAsyncioTestCase):
         rows: Sequence[Sequence[Any]] | Exception = _REGION_ROWS,
         prompt_version: str = PLANNER_PROMPT_VERSION,
         plan: bool = True,
+        steps: Sequence[PlanStep] | None = None,
         notes: Sequence[dict[str, str]] = (),
         status: AnalysisRunStatus = AnalysisRunStatus.SUCCEEDED,
         user_id: str = "user-1",
@@ -1266,6 +1275,8 @@ class ChartRouteTests(unittest.IsolatedAsyncioTestCase):
                 update={
                     "chart": PlanChart.from_reply(chart),
                     "prompt_version": prompt_version,
+                    # The steps of the plan say whether numbers are totals (P45).
+                    **({} if steps is None else {"steps": tuple(steps)}),
                 }
             )
             if plan
@@ -1326,6 +1337,43 @@ class ChartRouteTests(unittest.IsolatedAsyncioTestCase):
                 )
                 self.assertEqual(results.reads, 0)
 
+    def test_an_answer_from_before_pies_shows_its_pie_now(self) -> None:
+        """The chart is worked out again each time, with the rules of today (P45).
+
+        With versions 2.8.0 and 2.9.0 of its rules, Gemini wrote "pie" so that the
+        user could be told that pies weren't there yet. Such an answer has all that a
+        pie needs: the totals of every region.
+        """
+
+        totals = PlanProposal.model_validate(_totals(_SHEET_FOR_THE_AI, "Region"))
+        for prompt_version in ("2.8.0", "2.9.0"):
+            with self.subTest(prompt_version):
+                response, _ = self._ask(
+                    question="Show sales by region as a pie chart",
+                    chart=_chart("pie", "region", "total_sales"),
+                    prompt_version=prompt_version,
+                    steps=totals.steps,
+                )
+
+                body = response.json()
+                self.assertEqual(body["reason"], None)
+                self.assertEqual(
+                    (body["chart"]["type"], body["chart"]["total"]),
+                    ("pie", 5400.0),
+                )
+                self.assertEqual(
+                    [
+                        (point["x"], point["values"], point["share"])
+                        for point in body["chart"]["points"]
+                    ],
+                    # 48.148, 29.630 and 22.222 percent, rounded so that they make 100.
+                    [
+                        ("North", [2600.0], 48.2),
+                        ("East", [1600.0], 29.6),
+                        ("South", [1200.0], 22.2),
+                    ],
+                )
+
     def test_a_plan_that_cannot_be_found_only_costs_the_chart(self) -> None:
         response, _ = self._ask(plan=False)
 
@@ -1356,7 +1404,7 @@ class ChartRouteTests(unittest.IsolatedAsyncioTestCase):
         for question, chart in (
             ("Compare sales by region", None),
             ("Compare sales by region, no chart", _BARS),
-            ("Compare sales by region", _chart("pie", "region", "total_sales")),
+            ("Compare sales by region", _chart("heatmap", "region", "total_sales")),
             ("Compare sales by region", _chart("bar", "area", "total_sales")),
         ):
             with self.subTest(question=question, chart=chart):
@@ -1627,8 +1675,8 @@ _REPLIES: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
     f"{_REGIONS} (a column that isn't there)": _by_region(
         _chart("bar", "area", "total_sales")
     ),
-    f"{_REGIONS} (a pie)": _by_region(
-        {"type": "pie", "x": "Region", "y": ["total_sales"], "title": "Sales!"}
+    f"{_REGIONS} (a type for later)": _by_region(
+        {"type": "heatmap", "x": "Region", "y": ["total_sales"], "title": "Sales!"}
     ),
     f"{_REGIONS} (nonsense)": _by_region("a nice one, please"),
     f"{_REGIONS} (odd values)": _by_region(
@@ -1655,7 +1703,7 @@ def _scripted_planner(question: dict[str, Any]) -> dict[str, Any]:
 
 _MISTAKES = (
     "a column that isn't there",
-    "a pie",
+    "a type for later",
     "nonsense",
     "odd values",
     "an unknown type",
@@ -1883,8 +1931,8 @@ class WholeChartPathTests(unittest.TestCase):
             with self.subTest(name):
                 self._assert_no_chart(name)
         self._assert_no_chart(
-            "a pie",
-            "Pie charts aren't available yet. Bar and line charts are.",
+            "a type for later",
+            f"Heatmaps aren't available yet. {_AVAILABLE}",
         )
         self._assert_no_chart(
             "the planner sends none",

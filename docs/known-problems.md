@@ -4,22 +4,25 @@ Checked on 23 December 2026 at commit `5ac7153`, first with a scripted AI and
 then with real Gemini models. [remaining.md](../remaining.md) is mostly about
 Edit mode and covers none of these problems.
 
-**In short:** P1 to P23 are fixed, and so are P31 to P38 and P43. With real Gemini, the agent
+**In short:** P1 to P23 are fixed, and so are P31 to P38, P43 and P45. With real Gemini, the agent
 got all 16 [data questions](#the-20-test-questions) right, nine times in a row. Sales
 land in the right month, "5 million" is 5000000, and a top 3 has 3 rows. A Total row, an
 empty row or a word such as `pending` no longer spoils an answer. If the agent has to
 guess or leaves something out, the panel says so. A short sentence above the table says
-what it shows, and a bar or line chart under it shows it when that helps. Every row of a
-result can be opened or downloaded, and a follow-up such as "now only North" builds on
-the question before it.
+what it shows, and a chart under it shows it when that helps: bars or a line, and on
+request an area, a pie, a scatter chart or a histogram. Every row of a result can be
+opened or downloaded, and a follow-up such as "now only North" builds on the question
+before it.
 
-**Still missing:** PDFs in [step 4](#step-4-pdfs). Charts are bars and lines for now
-([P45](#p45-more-chart-types)). [Step 3](#step-3-sentences-charts-and-the-full-result) is
-built, but two checks with real Gemini are still open: follow-up questions, and the 16
-data questions for the whole step ([P23](#p23-the-full-result)). Two problems are open as
-well: the notes that Gemini writes on a plan card can be wrong
-([P44](#p44-geminis-notes-on-the-plan-card-can-be-wrong)), and every message of the page
-shows twice ([P46](#p46-messages-show-twice)).
+**Still missing:** PDFs in [step 4](#step-4-pdfs), and box plots, heatmaps and the charts
+that need Python ([P48](#p48-box-plots-heatmaps-and-charts-that-need-python)).
+[Step 3](#step-3-sentences-charts-and-the-full-result) is built, but two checks with real
+Gemini are still open: follow-up questions, and the 16 data questions for the whole step
+([P23](#p23-the-full-result)). Three problems are open as well: the notes that Gemini
+writes on a plan card can be wrong
+([P44](#p44-geminis-notes-on-the-plan-card-can-be-wrong)), every message of the page shows
+twice ([P46](#p46-messages-show-twice)), and an average can lose its decimals
+([P47](#p47-an-average-can-lose-its-decimals)).
 
 Each problem is marked **Tested** (seen happening) or **Read** (found in the
 code, not run).
@@ -66,6 +69,7 @@ Work from top to bottom. Tick a box when the problem is fixed and has a test.
 - [x] [P43. A second question about the same sheet is refused](#p43-a-second-question-about-the-same-sheet-is-refused)
 - [ ] [P44. Gemini's notes on the plan card can be wrong](#p44-geminis-notes-on-the-plan-card-can-be-wrong)
 - [ ] [P46. Messages show twice](#p46-messages-show-twice)
+- [ ] [P47. An average can lose its decimals](#p47-an-average-can-lose-its-decimals)
 
 **Step 3: sentences, charts and the full result**
 
@@ -92,7 +96,8 @@ Work from top to bottom. Tick a box when the problem is fixed and has a test.
 
 **Later: more chart types**
 
-- [ ] [P45. More chart types](#p45-more-chart-types)
+- [x] [P45. More chart types](#p45-more-chart-types)
+- [ ] [P48. Box plots, heatmaps and charts that need Python](#p48-box-plots-heatmaps-and-charts-that-need-python)
 
 **Later: the AI model** (once steps 3 and 4 are done)
 
@@ -154,7 +159,7 @@ in P11, and one was still running when the test stopped.
 - **Why:** before it contacted the AI, LangChain unfolded the whole plan format.
   The format refers to itself in many places, so that takes about 62 trillion
   steps.
-- **What changed:** `JsonPlanner` in [`planner.py:269`](../backend/scripts/data_analysis_agent/runtime/planning/planner.py#L269)
+- **What changed:** `JsonPlanner` in [`planner.py:275`](../backend/scripts/data_analysis_agent/runtime/planning/planner.py#L275)
   asks the model for JSON directly. `PlanProposal` still checks every reply and
   refuses a bad one.
 
@@ -207,7 +212,7 @@ in P11, and one was still running when the test stopped.
 - **Why:** the plan used `compose_response`, a step that nothing can run yet.
 - **What changed:** Gemini is only offered steps that can run. The step is gone
   from [`capabilities.py:15`](../backend/scripts/data_analysis_agent/runtime/models/capabilities.py#L15)
-  and hidden in [`planner.py:201`](../backend/scripts/data_analysis_agent/runtime/planning/planner.py#L201).
+  and hidden in [`planner.py:207`](../backend/scripts/data_analysis_agent/runtime/planning/planner.py#L207).
   [P21](#p21-written-answers) adds the sentences with normal code instead.
 
 ### Tests and results for P2 to P6
@@ -714,7 +719,24 @@ fixing P21, but it's older than that.
 - **Idea for a fix**, not tried: give the page's place a name (`id`) and send the page's
   messages there (`toasterId`). sonner 2.0.7 has both.
 
-**Step 2 is done**, except for P44 and P46. All [20 questions](#the-20-test-questions) give a
+### P47. An average can lose its decimals
+
+**Tested** on 26 December 2026 with a scripted AI, while building
+[P45](#p45-more-chart-types). Not seen with real Gemini. Not fixed yet.
+
+- **What happens:** with its plan, the AI says what kind of number each new column holds.
+  If it calls an average "whole numbers", the decimals are cut off. North sold 1,200, 900
+  and 500. Its average is 866.67, and the table showed 866. Nothing says that something
+  was cut.
+- **Where:** [`grouping.py:76`](../backend/scripts/data_analysis_agent/runtime/execution/native/operations/grouping.py#L76)
+  turns the result of every total, count and average into the type that the plan names.
+- **Why it matters:** the column of the sheet holds whole numbers, so "whole numbers" is
+  an easy mistake for an AI to make. In the 16 data questions, Gemini's averages were
+  right.
+- **Idea for a fix**, not tried: an average, a median and a standard deviation always keep
+  their decimals, whatever the plan says.
+
+**Step 2 is done**, except for P44, P46 and P47. All [20 questions](#the-20-test-questions) give a
 correct answer or a clear message. P35 to P38 turned up while fixing P32, and they are fixed
 as well.
 
@@ -768,7 +790,8 @@ as well.
 ### P22. Charts
 
 **Fixed** on 25 December 2026, and checked in the real page. The panel draws bars and
-lines. The other chart types are [P45](#p45-more-chart-types).
+lines. Pies, areas, scatter charts and histograms came with
+[P45](#p45-more-chart-types).
 
 - **What happened:** an answer was only a sentence and a table. Gemini was told in three
   places that the agent can't make charts, and the page had no chart library.
@@ -789,7 +812,7 @@ lines. The other chart types are [P45](#p45-more-chart-types).
     history shows its chart again. And two questions that share one calculation each get
     their own chart: bars for one, a line for the other.
 - **Where the first plan was wrong:** it wanted to switch on the chart step that the plan
-  format already has (`VisualizationStep`, [`plans.py:762`](../backend/scripts/data_analysis_agent/runtime/models/plans.py#L762)).
+  format already has (`VisualizationStep`, [`plans.py:763`](../backend/scripts/data_analysis_agent/runtime/models/plans.py#L763)).
   That loses the table:
   - Every step counts as a calculation, and the last one becomes the result
     ([`dag.py:97`](../backend/scripts/data_analysis_agent/runtime/execution/dag.py#L97)). With a chart step at the end there was no
@@ -798,9 +821,9 @@ lines. The other chart types are [P45](#p45-more-chart-types).
     refused the whole answer: a missing title, a wrong column or the type "pie".
 
   So the chart is a small field of its own in the plan, next to the steps
-  ([`plans.py:1004`](../backend/scripts/data_analysis_agent/runtime/models/plans.py#L1004)), and `VisualizationStep` stays hidden. If
+  ([`plans.py:1005`](../backend/scripts/data_analysis_agent/runtime/models/plans.py#L1005)), and `VisualizationStep` stays hidden. If
   Gemini writes a chart step anyway, the backend moves it into that field
-  ([`planner.py:682`](../backend/scripts/data_analysis_agent/runtime/planning/planner.py#L682)).
+  ([`planner.py:688`](../backend/scripts/data_analysis_agent/runtime/planning/planner.py#L688)).
 - **A wrong chart is worse than none**, so the code is strict:
   - Bars start at 0. An empty value is a gap, never a 0.
   - A line needs dates, months or numbers along the bottom. Names come in alphabetical
@@ -814,8 +837,9 @@ lines. The other chart types are [P45](#p45-more-chart-types).
   - If not everything fits, a note says so: "The 20 highest of 45." or "The last 500 of
     600 points." Nothing is left out silently.
   - The question counts too. "No chart" means none, also if Gemini sends one. "As a line
-    chart" or "as a bar chart" wins over Gemini's choice. A pie or another type that isn't
-    there yet gets "Pie charts aren't available yet. Bar and line charts are."
+    chart" or "as a bar chart" wins over Gemini's choice. A type that isn't there yet gets
+    a line such as "Heatmaps aren't available yet." Until
+    [P45](#p45-more-chart-types), a pie got that line as well.
   - A question that asks for a chart hears why there is none, such as "No chart, because a
     column has amounts in different currencies."
 - **How it looks** ([`result-chart-card.tsx`](../frontend/my-app/components/data-analysis/analyst/result-chart-card.tsx)):
@@ -861,7 +885,7 @@ lines. The other chart types are [P45](#p45-more-chart-types).
 | A sale without a date | "1 row has no month, so it isn't in the chart." |
 | Negative numbers | Bars to the left of the 0 line |
 | Two currencies | No chart, and the panel says why |
-| A pie | "Pie charts aren't available yet. Bar and line charts are." |
+| A pie | "Pie charts aren't available yet. Bar and line charts are." It is a pie since [P45](#p45-more-chart-types) |
 | A line over regions | Bars, with the note |
 | A mistake in the chart | The table and the sentence, without a chart |
 | The same question as bars, then as a line | Bars, then a line, from one calculation |
@@ -885,8 +909,9 @@ lines. The other chart types are [P45](#p45-more-chart-types).
   - Too many bars: bars over time keep the last 20, and other bars the 20 highest. If the
     table starts with the lowest one, they keep the 20 lowest. Two numbers per name leave
     room for 20 names, and five colors for 8.
-  - Gemini's rules got version 2.8.0 with this fix, and 2.9.0 with
-    [P23](#p23-the-full-result) ([`plans.py:45`](../backend/scripts/data_analysis_agent/runtime/models/plans.py#L45)). The
+  - Gemini's rules got version 2.8.0 with this fix, 2.9.0 with
+    [P23](#p23-the-full-result) and 2.10.0 with [P45](#p45-more-chart-types)
+    ([`plans.py:46`](../backend/scripts/data_analysis_agent/runtime/models/plans.py#L46)). The
     chart isn't part of a plan's fingerprint, so plans from before this fix stay valid.
   - `npx shadcn@latest add chart` also adds the package `cn` and a card component. The
     page needs neither, because it has its own `cn` in `lib/utils.ts`. Both were removed
@@ -955,10 +980,10 @@ questions aren't checked with real Gemini yet.
   - **The answer is calculated from the sheet again**, not from the older answer. So it
     uses the sheet as it is now, and the older result doesn't have to be kept.
   - **A normal question is sent exactly as before.** Only a follow-up adds one paragraph
-    to Gemini's rules ([`planner.py:148`](../backend/scripts/data_analysis_agent/runtime/planning/planner.py#L148)
+    to Gemini's rules ([`planner.py:154`](../backend/scripts/data_analysis_agent/runtime/planning/planner.py#L154)
     and [`extractor.py:84`](../backend/scripts/data_analysis_agent/analysis/services/requirements/extractor.py#L84)).
   - **The chart follows the thread too.** The newest question that says something about a
-    chart decides ([`charts.py:169`](../backend/scripts/data_analysis_agent/runtime/execution/results/charts.py#L169)).
+    chart decides ([`charts.py:255`](../backend/scripts/data_analysis_agent/runtime/execution/results/charts.py#L255)).
     After "Show monthly sales as a line chart", the follow-up "now only North" keeps the
     line, and "make it a bar chart" changes it.
   - **Only your own answers can be followed.** For another user's answer, or one that is
@@ -1155,26 +1180,174 @@ differently. Pin the versions that work.
 
 ### P45. More chart types
 
-**Not built yet.** [P22](#p22-charts) draws bars and lines. A question that asks for
-another type gets its table, its sentence and a line such as "Pie charts aren't available
-yet. Bar and line charts are."
+**Built** on 26 December 2026, and checked in the real page: pies, areas, scatter charts
+and histograms. Box plots, heatmaps and the charts that need Python are
+[P48](#p48-box-plots-heatmaps-and-charts-that-need-python).
+
+- **What happened:** the panel drew bars and lines ([P22](#p22-charts)). A question that
+  asked for another type got its table, its sentence and "Pie charts aren't available yet.
+  Bar and line charts are."
+- **What changed:** the panel draws four more types. The rest works as in P22. Gemini only
+  chooses the type and the columns. Normal code checks that choice and takes every number
+  from the full result ([`charts.py`](../backend/scripts/data_analysis_agent/runtime/execution/results/charts.py)).
+  Nothing new is saved, and a mistake in the chart never costs the answer. The page keeps
+  that promise now as well: if drawing a chart fails there, the panel shows the table and
+  its sentence without a chart
+  ([`result-chart-card.tsx:131`](../frontend/my-app/components/data-analysis/analyst/result-chart-card.tsx#L131)).
+- **A type that doesn't fit the numbers is drawn as one that does**, and a note says why.
+  A pie of averages becomes bars, for example. The user asked for a chart, so they get the
+  one that is right.
+- **Pie:**
+  - Only for the parts of one whole. The code reads the plan for that
+    ([`charts.py:617`](../backend/scripts/data_analysis_agent/runtime/execution/results/charts.py#L617)): the numbers must
+    be the totals or the counts of every group, with no rows left out afterwards.
+    Percentages that add up to 100 are fine as well.
+  - Averages become bars: "Shown as bars: a pie needs totals or counts, which add up to a
+    whole." So do a top 3, a number below 0, and two numbers for each name.
+  - At most five slices, the largest first. With more names, the four highest stay and a
+    gray slice adds up the others: `The 4 highest of 45. The other 41 are added up as
+    "Other".`
+  - The shares are rounded so that they add up to exactly 100.
+- **Area:**
+  - Like a line: it needs dates, months or numbers along the bottom. One color is a line
+    with a light fill down to 0, and a gap where the table has no value.
+  - Several colors lie on top of each other, so that the top edge is their total. That
+    only makes sense for the parts of one total, such as the sales of each region, with
+    none below 0. A region without rows in one month counts as 0 then.
+  - Averages, or sales and costs, add up to nothing useful. They become lines: "Shown as
+    lines: areas lie on top of each other. That needs parts of one total, with none
+    missing or below 0."
+- **Scatter chart:**
+  - A dot for each row: one number column along the bottom and one up the side. The
+    scales start where the numbers do, not at 0.
+  - Up to three colors. In a scatter chart any two colors can lie side by side, and only
+    the first three of the five passed the check for that. With more values, the dots
+    have one color and a note says so.
+  - More than 500 rows: about 500 are picked evenly from left to right, with the lowest
+    and the highest among them. "499 of 900 rows, picked evenly. The lowest and the
+    highest are among them."
+  - A row without one of the two numbers is left out, and a note says how many.
+- **Histogram:**
+  - Gemini returns the rows, and the code counts them into groups with round edges, such
+    as 200 to under 400. Few rows get 5 groups, and many get up to about 20.
+  - Whole numbers in a small range get one bar each, such as ratings from 1 to 5.
+  - A table that is already grouped has nothing to count: "Shown as bars: a histogram
+    counts one column of numbers."
+- **The question counts**, as in P22. "As a pie chart" wins over Gemini's choice. A type
+  that still isn't there gets "Heatmaps aren't available yet. Bar, line, area, pie and
+  scatter charts are, and histograms too."
+- **How it looks** ([`result-chart-card.tsx`](../frontend/my-app/components/data-analysis/analyst/result-chart-card.tsx)):
+  - A pie is a ring with the total in the middle. A list has every name with its number
+    and its share, so nothing has to be read off a slice. The list is beside the pie in a
+    wide panel and under it in a narrow one. Pointing at a slice or at a name shows which
+    two belong together.
+  - The scales of a scatter chart and of a histogram say what they are, with the unit:
+    "Price (USD)".
+  - The pointer only has to be near a dot, within 24 pixels. The arrow keys go from dot to
+    dot.
+  - The bars of a histogram touch, and the numbers under them stand at the edges of the
+    groups. The read-out says "400 to 599" for whole numbers, and "5% to under 10%" for
+    others.
+  - The read-out of areas that lie on top of each other also has their total.
+- **Where the plan was changed:**
+  - The plan said that a pie only fits the parts of one total, and named one check: no
+    negative numbers. That check isn't enough, because averages are above 0 too. So the
+    code reads from the plan how the numbers were made.
+  - The slice for the rest is a gray of its own
+    ([`globals.css:91`](../frontend/my-app/app/globals.css#L91)), and not a fifth color, so that it
+    doesn't look like one more name. It passed the color check beside the blue and the
+    yellow, the only slices that it can touch.
+  - Slices are harder to compare than bars. So the list of a pie has every number, and
+    Gemini is told to choose a pie only when the question asks for one.
+  - Bars and lines are sent to the page exactly as before. The new fields are only sent
+    with a chart that has them.
+  - A chart is worked out in a thread of its own
+    ([`execution_reader.py:231`](../backend/scripts/data_analysis_agent/runtime/services/execution_reader.py#L231)), so
+    the backend keeps answering meanwhile. A scatter chart of 100,000 rows takes about
+    50 milliseconds.
+- **Checked in the real page** with made-up data, a throwaway database and a scripted AI,
+  with the panel at its narrowest and at its widest. No two labels overlapped, and nothing
+  left the panel.
+
+| Case | What the panel shows |
+|---|---|
+| The sales of four regions as a pie | A ring with 6,500 in the middle, and a list: North, 2,600, 40.0% |
+| 45 products with long names as a pie | The four highest and a gray "Other" with 89.6%, and the note. Long names wrap in the list |
+| Revenue in USD as a pie | The amounts as in the table. The total is too wide for the middle, so it is the last row of the list |
+| Average sales by region as a pie | Bars: "Shown as bars: a pie needs totals or counts, which add up to a whole." |
+| The top 3 regions as a pie | Bars: "Shown as bars: the table leaves rows out, so its numbers are no whole." |
+| A profit below 0 as a pie | Bars: "Shown as bars: a pie can't show a number below 0." |
+| Monthly sales as an area | One area, with a gap in March |
+| Monthly sales of five regions as an area | Five areas on top of each other, and the note that the top edge is their total. The read-out has each region and the total |
+| Average sales per month by region as an area | Lines, with the note |
+| Sales by region as an area | Bars: "Shown as bars: an area needs dates or numbers along the bottom." |
+| Units against price for 60 orders | 60 dots, and the scales "Units" and "Price" |
+| The same, colored by product | Three colors, and a list of them |
+| Weight against price for 900 rows | "499 of 900 rows, picked evenly. The lowest and the highest are among them." |
+| A margin in % against a price in USD | The scales "Margin (%)" and "Price (USD)", with 20% and 100 on them |
+| A scatter plot of sales by region | Bars: "Shown as bars: a scatter chart needs two columns of numbers." |
+| A histogram of 60 prices | Five groups from 200 to 1,200. The read-out says "400 to 599" and 16 rows |
+| A histogram of units from 1 to 12 | One bar for each number |
+| A histogram of 900 weights | 11 groups, and a label under every second edge in a narrow panel |
+| A histogram of a margin in % | Edges such as 5% and 10%. The last group reads "50% to 55%" |
+| A histogram of sales by region | Bars: "Shown as bars: a histogram counts one column of numbers." |
+| A heatmap | "Heatmaps aren't available yet. Bar, line, area, pie and scatter charts are, and histograms too." |
+| The pointer on a dot, or near one | The read-out of that dot: its order, its price and its units |
+| The arrow keys in a scatter chart | From dot to dot, from left to right. Home, End and Escape work too |
+| The pointer on a slice, or on a name in the list | Both stand out, and the other slices step back |
+| "make it a bar chart" after a pie | Bars from the same numbers. "and as a donut" keeps the pie |
+| A pie that fails while it is drawn, made up for this check | The table and the sentence, without a chart. The next answer has its chart |
+
+- **Checked with real Gemini:** three questions about made-up sheets, one for each type
+  that Gemini has to plan in a new way. Each took two calls and was right the first time,
+  and no plan waited for approval. Every number matched a separate calculation. An area
+  wasn't asked for: Gemini plans it like a line, which P22 checked.
+
+| Question | What Gemini chose | In the panel |
+|---|---|---|
+| "Show total sales by region as a pie chart" | `{"type": "pie", "x": "c_0002", "y": ["total_sales"]}`, with the totals of each region | A pie of four regions, with 6,500 in the middle |
+| "Draw a histogram of the prices" | `{"type": "histogram", "x": "c_0003", "y": []}`, with the 60 rows | Five groups from 200 to 1,200 |
+| "Draw a scatter chart of units against price" | `{"type": "scatter", "x": "c_0003", "y": ["c_0004"]}`, with the 60 rows | 60 dots, with the price along the bottom |
+
+- **Good to know:**
+  - Gemini is told to choose one of the four new types only when the question asks for
+    that chart. Otherwise it still chooses between bars, a line and no chart.
+  - An answer from before this change that asked for a pie shows its pie when it is opened
+    again. The chart is worked out each time, and such an answer has the totals that a pie
+    needs.
+  - A scale names its unit when the column has one. A column has one when its heading or
+    its cells say so, such as "Price (USD)" or "$100". A number format alone, such as
+    `$#,##0.00`, gives the table and the chart no unit.
+  - Recharts draws all four types, so no second chart library was needed.
+  - Gemini's rules got version 2.10.0 ([`plans.py:46`](../backend/scripts/data_analysis_agent/runtime/models/plans.py#L46)).
+- **Found while checking:** with the pointer exactly on a dot, the read-out vanished. The
+  dot took the pointer away from the layer that looks for the nearest dot. The pointer
+  goes through the dots now.
+- **Tests:** [`test_data_analysis_more_charts.py`](../backend/tests/test_data_analysis_more_charts.py)
+  has the rules of each type. It also asks 13 questions through the whole backend, and
+  compares the numbers of their charts with a separate calculation.
+  [`verify-result-chart.mjs`](../frontend/my-app/scripts/verify-result-chart.mjs) checks how the page lays
+  each type out, in a narrow and in a wide panel.
+
+### P48. Box plots, heatmaps and charts that need Python
+
+**Not built yet.** A question that asks for one of them gets its table, its sentence and a
+line such as "Heatmaps aren't available yet. Bar, line, area, pie and scatter charts are,
+and histograms too." Bubble, radar, treemap, funnel and waterfall charts get that line as
+well.
 
 **Order:**
 
-1. Pie, then area and scatter. Recharts has all three.
-2. Histogram, which is a bar chart once the groups are counted.
-3. Box plot and heatmap. Recharts has neither ready-made, so ECharts could be added
+1. Box plot and heatmap. Recharts has neither ready-made, so ECharts could be added
    just for those.
-4. Clusters, confusion matrix and correlation matrix. The design needs Python for
+2. Clusters, confusion matrix and correlation matrix. The design needs Python for
    these, and the agent can't run Python yet.
 
-**For each new type:**
+**For each new type**, as for [P45](#p45-more-chart-types):
 
 - **Backend:** move it from `_NOT_YET` to `_DRAWN` in
-  [`charts.py:188`](../backend/scripts/data_analysis_agent/runtime/execution/results/charts.py#L188), and write its rules. A wrong
-  chart is worse than none. A pie, for example, only fits parts of one total. So no
-  negative numbers, and at most five slices, because only five colors are checked. More
-  slices need one slice for the rest.
+  [`charts.py:274`](../backend/scripts/data_analysis_agent/runtime/execution/results/charts.py#L274), and write its rules. A wrong
+  chart is worse than none.
 - **Gemini:** name the type in its rules ([`planner.py:89`](../backend/scripts/data_analysis_agent/runtime/planning/planner.py#L89))
   and raise `PLANNER_PROMPT_VERSION`.
 - **Page:** draw it in [`result-chart-card.tsx`](../frontend/my-app/components/data-analysis/analyst/result-chart-card.tsx),
@@ -1216,7 +1389,7 @@ comes from earlier tests.
 - **For now:** stay with Gemini. It's the fastest, and it got all 16 standard questions right.
 - **Try later:** GPT-6 Luna with less thinking, which should make it faster. Switch only if
   it gets all 16 standard questions right. Prices and models change, so compare again first.
-- **Where:** `DATA_ANALYSIS_PLANNER_MODEL` ([`planner.py:264`](../backend/scripts/data_analysis_agent/runtime/planning/planner.py#L264))
+- **Where:** `DATA_ANALYSIS_PLANNER_MODEL` ([`planner.py:270`](../backend/scripts/data_analysis_agent/runtime/planning/planner.py#L270))
   and `DATA_ANALYSIS_REQUIREMENTS_MODEL` ([`extractor.py:110`](../backend/scripts/data_analysis_agent/analysis/services/requirements/extractor.py#L110))
   change only the data agent. PDF chat keeps `MAIN_LLM_MODEL`.
 
@@ -1229,7 +1402,7 @@ comes from earlier tests.
   gets that price.
 - **Why:** Gemini only recognises text at the start of a call, and at least 4,096 tokens of
   it. The question comes before most of the fixed text.
-- **Where:** `propose` in [`planner.py:319`](../backend/scripts/data_analysis_agent/runtime/planning/planner.py#L319), and `repair` below it.
+- **Where:** `propose` in [`planner.py:325`](../backend/scripts/data_analysis_agent/runtime/planning/planner.py#L325), and `repair` below it.
 - **Fix:** put `output_contract` before `planning_context`, then check with a few questions
   that the answers stay right and the cost drops.
 - **Saves:** up to 40%, when questions come within a few minutes of each other.
@@ -1362,4 +1535,7 @@ before there were charts ([P22](#p22-charts)), so they came back as a table.
 - **After building P23:** every case by clicking in the real page with a scripted AI, with
   the panel narrow and wide, and in small windows. There was no real Gemini call, so it
   cost nothing. Follow-up questions still have to be asked with real Gemini.
+- **After building P45:** every case by clicking in the real page with a scripted AI, with
+  the panel narrow and wide, and three questions with real Gemini: a pie, a histogram and
+  a scatter chart. That took 6 small AI calls and cost about $0.02.
 - **Not checked:** the real database and file storage, and signed-in use.

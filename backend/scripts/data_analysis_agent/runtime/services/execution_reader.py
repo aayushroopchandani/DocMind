@@ -226,7 +226,10 @@ class ExecutionReadService:
                     reason=reason if design.asked_for else None
                 )
             result = await self._result_reader.read(execution)
-            return execution, draw_chart(
+            # A scatter chart and a histogram go through every row, up to 100,000.
+            # In another thread, the backend answers other requests meanwhile.
+            return execution, await asyncio.to_thread(
+                draw_chart,
                 design,
                 result.rows,
                 result.columns,
