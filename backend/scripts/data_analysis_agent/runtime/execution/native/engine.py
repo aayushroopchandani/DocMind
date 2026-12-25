@@ -188,6 +188,7 @@ def _run_stages(recipe: NativeRecipe) -> tuple[pl.DataFrame, list[StepMetrics]]:
                     output_rows=rows,
                     output_columns=width,
                     tied_rows=int(counts.get("tied_rows") or 0),
+                    tied_winners=int(counts.get("tied_winners") or 0),
                 )
             )
             row_counts[step.output_alias] = rows

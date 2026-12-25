@@ -13,6 +13,7 @@ but cannot publish over the attempt that replaced it.
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from pathlib import Path
 from uuid import uuid4
@@ -53,7 +54,12 @@ from .results import (
     build_preview,
     publish_result,
     validate_result,
+    write_sentence,
 )
+from .results.sentences import Part
+
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -141,6 +147,7 @@ class ResultPublisher:
         output_path: Path,
         limits: ExecutionLimits,
         workbook_bound: bool = False,
+        with_sentence: bool = True,
         reporter: ExecutionProgressReporter | None = None,
     ) -> PublicationOutcome:
         """Validate, store and commit a finished execution.
@@ -204,7 +211,13 @@ class ResultPublisher:
                     result_columns=columns,
                     step_metrics=result.step_metrics,
                 ),
-                preview=build_preview(frame, columns),
+                preview=build_preview(
+                    frame,
+                    columns,
+                    sentence=(
+                        _sentence(frame, recipe, result) if with_sentence else ()
+                    ),
+                ),
             )
         except ResultPublicationError as error:
             return await self._fail(execution, error.code, error.message)
@@ -298,6 +311,26 @@ def _result_assertions(
         if step.output_alias == recipe.result_alias:
             return step.assertions
     return ()
+
+
+def _sentence(
+    frame: pl.DataFrame,
+    recipe: NativeRecipe,
+    result: NativeExecutionResult,
+) -> tuple[Part, ...]:
+    """Return the sentence above the table. A mistake in it never costs the table."""
+
+    try:
+        return write_sentence(
+            frame=frame,
+            columns=result.result_columns,
+            recipe=recipe,
+            step_metrics=result.step_metrics,
+        )
+    except Exception as error:
+        # Only the type: the message can hold a value from the table.
+        logger.warning("No sentence for a result. error_code=%s", type(error).__name__)
+        return ()
 
 
 def _metrics(

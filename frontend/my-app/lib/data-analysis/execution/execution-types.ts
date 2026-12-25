@@ -103,10 +103,23 @@ export interface ExecutionResponse {
 }
 
 /**
+ * Some words of the sentence above the table, or a value from the table.
+ *
+ * A value has the data type of its column, so it's written like the table. Words
+ * have none.
+ */
+export interface SentencePart {
+  value: string | number | boolean | null;
+  data_type: PlanDataType | null;
+}
+
+/**
  * A bounded sample of the result.
  *
  * `rows` is keyed by column key and capped server-side; `truncated` says the
- * result has more rows than the sample shows.
+ * result has more rows than the sample shows. `sentence` is about all of them. It's
+ * empty if there is nothing useful to say, and for a result from before P21. A backend
+ * that is older than this page doesn't send it at all.
  */
 export interface ResultPreview {
   row_count: number;
@@ -114,6 +127,7 @@ export interface ResultPreview {
   truncated: boolean;
   columns: string[];
   rows: Array<Record<string, string | number | boolean | null>>;
+  sentence?: SentencePart[];
 }
 
 export interface ExecutionPreviewResponse {

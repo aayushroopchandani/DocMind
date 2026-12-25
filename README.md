@@ -430,7 +430,7 @@ returned as a cache hit rather than recomputed.
 | `aggregate` | Closed list: `count`, `count_distinct`, `sum`, `mean`, `median`, `minimum`, `maximum`, `standard_deviation` |
 | `join` | Collisions renamed with the plan's declared suffixes; an unresolved collision fails the step |
 | `pivot`, `unpivot` | A pivot cell with no source rows is null, not `0` — "no data" must not look like "sums to zero" |
-| `compose_response` | Turns the final frame into the analyst-facing answer |
+| `compose_response` | Stays off: as an extra last step, it would replace the table. The sentence above the table comes from the finished result instead |
 
 The semantics are pinned as version `2.3` and are part of the execution key, so
 changing any of them changes the key rather than silently changing results:

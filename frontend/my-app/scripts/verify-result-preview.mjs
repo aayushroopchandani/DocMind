@@ -42,6 +42,13 @@ const PREVIEW = {
     // A sparse row: the publisher omits a key when a column had no value.
     { region: "", orders: 0, revenue: 0, opened_on: null },
   ],
+  // About all 3,420 rows, so its value isn't in the sample.
+  sentence: [
+    { value: "West", data_type: "string" },
+    { value: " has the highest revenue (USD): ", data_type: null },
+    { value: 120500, data_type: "currency" },
+    { value: ".", data_type: null },
+  ],
 };
 
 /* ------------------------------------------------------------------ */
@@ -59,10 +66,14 @@ export interface PlanColumn {
   key: string; label: string; data_type: PlanDataType;
   unit: string | null; nullable: boolean;
 }
+export interface SentencePart {
+  value: string | number | boolean | null; data_type: PlanDataType | null;
+}
 export interface ResultPreview {
   row_count: number; preview_row_count: number; truncated: boolean;
   columns: string[];
   rows: Array<Record<string, string | number | boolean | null>>;
+  sentence?: SentencePart[];
 }
 `,
   "utf8",
@@ -168,6 +179,38 @@ check(
   ),
   ["Jan 2025", "February", "2025 Q1", "2025", "FY2025", "2025-13"],
 );
+
+/* The sentence above the table (P21 in docs/known-problems.md). */
+check("sentence", table.sentence, "West has the highest revenue (USD): 120,500.00.");
+check(
+  "a sentence doesn't need the schema",
+  buildPreviewTable(PREVIEW).sentence,
+  table.sentence,
+);
+check("no sentence", buildPreviewTable({ ...PREVIEW, sentence: [] }).sentence, "");
+check(
+  "an older backend doesn't send one",
+  buildPreviewTable({ ...PREVIEW, sentence: undefined }).sentence,
+  "",
+);
+for (const [dataType, value, text] of [
+  ["integer", 4300, "4,300"],
+  ["decimal", 26.2333333, "26.233333"],
+  ["currency", 140, "140.00"],
+  ["percentage", 33.35, "33.35%"],
+  ["date", "2025-01-01", "Jan 1, 2025"],
+  ["period", "2025-01", "Jan 2025"],
+  ["period", "month-01", "January"],
+  ["boolean", false, "false"],
+  ["string", "ana@example.com", "ana@example.com"],
+]) {
+  const { sentence } = buildPreviewTable({
+    ...PREVIEW,
+    sentence: [{ value, data_type: dataType }],
+  });
+  check(`${dataType} in a sentence`, sentence, text);
+  check(`${dataType} in the table`, shownAs(dataType, value), text);
+}
 
 /* The summary must not imply the whole result is on screen. */
 check("truncated summary", table.summary, "Showing 3 of 3,420 rows");

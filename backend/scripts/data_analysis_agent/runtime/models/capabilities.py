@@ -10,8 +10,8 @@ CAPABILITY_PROFILE_VERSION = "1.0"
 
 # What the planner may use. Every name here must also be in the engine's
 # `NATIVE_SUPPORTED_OPERATIONS`: a plan with a step that nothing can run used to
-# finish as "succeeded" without any result. `compose_response` can come back
-# once something writes the answer.
+# finish as "succeeded" without any result. `compose_response` stays off: as an extra
+# last step, it would replace the table. `results/sentences.py` writes the answer.
 NATIVE_SPREADSHEET_OPERATIONS = (
     "generate_dataset",
     "filter_rows",

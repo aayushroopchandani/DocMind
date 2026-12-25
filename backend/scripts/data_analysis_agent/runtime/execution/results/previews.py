@@ -22,8 +22,9 @@ from typing import Any
 import polars as pl
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
-from ....runtime.models.plans import PlanColumn
+from ....runtime.models.plans import PlanColumn, PlanDataType
 from ...formulas.safety import as_shown_text
+from .sentences import Part
 
 
 MAX_PREVIEW_ROWS = 20
@@ -39,6 +40,19 @@ into pulling an unbounded object by a reference that claims to be a preview.
 """
 
 
+class SentencePart(BaseModel):
+    """Some words of the sentence above the table, or a value from the table.
+
+    A value has the data type of its column, so the page writes it exactly like the
+    table. Words have none.
+    """
+
+    value: JsonValue
+    data_type: PlanDataType | None = None
+
+    model_config = ConfigDict(extra="ignore", frozen=True)
+
+
 class ResultPreview(BaseModel):
     """The shape of a stored `result.preview.json`, for readers.
 
@@ -52,7 +66,8 @@ class ResultPreview(BaseModel):
     `extra="ignore"` rather than the codebase's usual `forbid`: a preview
     published by a newer format version should degrade to the fields this
     reader understands, not fail the whole request for a result that is
-    otherwise perfectly readable. Older ones also say which columns were hidden.
+    otherwise perfectly readable. Older ones also say which columns were hidden, and the
+    ones from before P21 have no sentence.
     """
 
     row_count: int = Field(ge=0)
@@ -63,6 +78,7 @@ class ResultPreview(BaseModel):
         default=(),
         max_length=MAX_PREVIEW_ROWS,
     )
+    sentence: tuple[SentencePart, ...] = Field(default=(), max_length=40)
 
     model_config = ConfigDict(extra="ignore", frozen=True)
 
@@ -71,9 +87,10 @@ def build_preview(
     frame: pl.DataFrame,
     columns: tuple[PlanColumn, ...],
     *,
+    sentence: tuple[Part, ...] = (),
     max_rows: int = MAX_PREVIEW_ROWS,
 ) -> dict[str, Any]:
-    """Return a bounded preview of `frame`."""
+    """Return a bounded preview of `frame`, with the sentence above it."""
 
     row_budget = max(0, min(max_rows, MAX_PREVIEW_ROWS))
     if columns:
@@ -89,6 +106,13 @@ def build_preview(
         "rows": [
             {key: _present(row[key]) for key in keys}
             for row in head.iter_rows(named=True)
+        ],
+        "sentence": [
+            {
+                "value": value if data_type is None else _present(value),
+                "data_type": data_type,
+            }
+            for value, data_type in sentence
         ],
     }
 
@@ -108,6 +132,7 @@ def _present(value: Any) -> Any:
 
 __all__ = [
     "ResultPreview",
+    "SentencePart",
     "MAX_PREVIEW_BYTES",
     "MAX_PREVIEW_CELLS",
     "MAX_PREVIEW_ROWS",

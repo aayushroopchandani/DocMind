@@ -4,14 +4,16 @@ Checked on 23 December 2026 at commit `5ac7153`, first with a scripted AI and
 then with real Gemini models. [remaining.md](../remaining.md) is mostly about
 Edit mode and covers none of these problems.
 
-**In short:** P1 to P20 are fixed, and so are P31 to P38. With real Gemini, the agent
+**In short:** P1 to P21 are fixed, and so are P31 to P38. With real Gemini, the agent
 got all 16 [data questions](#the-20-test-questions) right, nine times in a row. Sales
 land in the right month, "5 million" is 5000000, and a top 3 has 3 rows. A Total row, an
 empty row or a word such as `pending` no longer spoils an answer. If the agent has to
-guess or leaves something out, the panel says so.
+guess or leaves something out, the panel says so. A short sentence above the table says
+what it shows.
 
-**Still missing:** every answer is a table. Sentences and charts come in
-[step 3](#step-3-not-built-yet), and PDFs in [step 4](#step-4-pdfs).
+**Still missing:** charts come in [step 3](#step-3-not-built-yet), and PDFs in
+[step 4](#step-4-pdfs). One bug is open as well: after a reload, a question about the same
+sheet is refused ([P43](#p43-the-same-sheet-is-refused-after-a-reload)).
 
 Each problem is marked **Tested** (seen happening) or **Read** (found in the
 code, not run).
@@ -55,10 +57,11 @@ Work from top to bottom. Tick a box when the problem is fixed and has a test.
 - [x] [P36. European numbers in a CSV file](#p36-european-numbers-in-a-csv-file)
 - [x] [P37. "Top 3" shows every row](#p37-top-3-shows-every-row)
 - [x] [P38. Order numbers show as "[redacted]"](#p38-order-numbers-show-as-redacted)
+- [ ] [P43. The same sheet is refused after a reload](#p43-the-same-sheet-is-refused-after-a-reload)
 
 **Step 3: not built yet**
 
-- [ ] [P21. Written answers](#p21-written-answers)
+- [x] [P21. Written answers](#p21-written-answers)
 - [ ] [P22. Charts](#p22-charts)
 - [ ] [P23. The full result](#p23-the-full-result)
 
@@ -607,8 +610,27 @@ P7, P8 and P31, which stopped some of these, are fixed now.
   [`test_data_analysis_phase9_application.py`](../backend/tests/test_data_analysis_phase9_application.py)
   and `WholeAnswerPathTests` in [`test_data_analysis_answer_path.py`](../backend/tests/test_data_analysis_answer_path.py).
 
-**Step 2 is done.** All [20 questions](#the-20-test-questions) give a correct answer or a
-clear message. P35 to P38 turned up while fixing P32, and they are fixed as well.
+### P43. The same sheet is refused after a reload
+
+**Tested** on 25 December 2026, in the real page and with a scripted AI. It turned up while
+fixing P21, but it's older than that.
+
+- **What happens:** ask a question about a sheet, reload the page and ask another one. The
+  backend refuses it with "version_id is already reserved for different content or
+  provenance", and the message disappears after a few seconds. The same happens after
+  changing a cell and changing it back.
+- **Why:** a saved copy of the sheet gets its id from its content
+  ([`workbook_context.py:298`](../backend/scripts/data_analysis_agent/runtime/services/workbook_context.py#L298)). But the page
+  also counts every change, and the backend compares that counter too
+  ([`artifacts.py:987`](../backend/scripts/data_analysis_agent/runtime/repositories/artifacts.py#L987)). After the reload,
+  the same sheet had counter 21 instead of 7.
+- **Until it's fixed:** change something in the sheet, and the question works.
+- **Fix:** don't compare the counter if the content is the same. A big sheet is uploaded
+  separately and checks the counter as well ([`workbook_context.py:1033`](../backend/scripts/data_analysis_agent/runtime/services/workbook_context.py#L1033)),
+  so test both.
+
+**Step 2 is done**, except for P43. All [20 questions](#the-20-test-questions) give a correct
+answer or a clear message. P35 to P38 turned up while fixing P32, and they are fixed as well.
 
 ---
 
@@ -616,25 +638,46 @@ clear message. P35 to P38 turned up while fixing P32, and they are fixed as well
 
 ### P21. Written answers
 
-**Read.** Nothing in the code writes a sentence such as "South has the highest
-sales: 140".
+**Fixed** on 25 December 2026, and checked in the real page.
 
-**Fix:** normal code writes one short sentence from the finished result, and the page
-shows it above the table. No AI is needed. So the numbers always match the table, it
-costs nothing, and phone numbers and emails never go to an AI.
+- **What happened:** every answer was only a table.
+- **What changed:** normal code writes one short sentence from the finished result, and
+  the page shows it above the table ([`sentences.py`](../backend/scripts/data_analysis_agent/runtime/execution/results/sentences.py)).
+  There is no AI call. So the numbers always match the table, it costs nothing, and phone
+  numbers and emails never go to an AI.
+  - **It uses the full result**, not just the 20 rows that the page gets.
+  - **It looks like the table:** the same column names, numbers, dates, % and currencies.
+  - **It's saved with the table**, so a reused result has its sentence too.
+  - **It only says what the numbers show.** The plan's steps tell which column names a row
+    and which number the question is about ([`table_facts.py`](../backend/scripts/data_analysis_agent/runtime/execution/results/table_facts.py)).
+- **Checked with real Gemini:** 7 questions about 45 made-up orders. Every number matched a
+  separate calculation:
 
-- **Use the full result.** It's there when the preview is saved
-  ([`publication.py:207`](../backend/scripts/data_analysis_agent/runtime/execution/publication.py#L207)). The page only gets
-  the first 20 rows, so the highest value could be missing there.
-- **Reused results** need a sentence too, and old saved results without one must still open.
-- **Write it like the table:** the same column names, numbers, dates, % and currencies.
-- **Only say what the numbers show.** Never guess a reason. If no useful sentence is
-  possible, show none.
-- **`compose_response` stays off.** It would be an extra step after the table, and the
-  last step becomes the result ([`dag.py:97`](../backend/scripts/data_analysis_agent/runtime/execution/dag.py#L97)), so the
-  table would be lost. Longer answers written by an AI come later, in
-  [P42](#p42-an-explain-this-button). That AI must never see private values, which a
-  result shows since [P38](#p38-order-numbers-show-as-redacted).
+| Question | Sentence |
+|---|---|
+| What is the total profit? | Total profit: 17,299. |
+| Which region has the highest total sales? | North and South have the highest total sales: 9,887 each. |
+| What are the top 3 products by sales? | The top 3 by total sales: Phone (14,015), Laptop (10,953) and Tablet (10,500). |
+| Show the monthly sales trend | The month of Jun 1, 2025 has the highest total sales: 12,079. |
+| What is the profit margin per region? | Rows with no region have the highest profit margin: 0.600029. |
+| What is the profit margin per region in percent? | Rows with no region have the highest profit margin: 60.002854%. |
+| Show all orders with sales above 500 | 28 of 45 rows match this question. |
+
+- **Good to know:**
+  - There is no sentence if a table is empty, because the page already says that no rows
+    match. The same goes for a column with different currencies: "€200" and "$100" count
+    as 200 and 100, so "the highest" could be wrong.
+  - If more than three rows share the highest value, or a row has no clear name, the
+    sentence leaves the names out: "Highest total sales: 140, in 4 rows."
+  - Results from before this fix open without a sentence. Ask again to get one.
+  - `compose_response` stays off. It would be an extra step after the table, and the last
+    step becomes the result ([`dag.py:97`](../backend/scripts/data_analysis_agent/runtime/execution/dag.py#L97)), so the table
+    would be lost. Longer answers written by an AI come later, in
+    [P42](#p42-an-explain-this-button). That AI must never see private values, which a
+    result shows since [P38](#p38-order-numbers-show-as-redacted).
+- **Tests:** [`test_data_analysis_sentences.py`](../backend/tests/test_data_analysis_sentences.py),
+  `WholeAnswerPathTests` in [`test_data_analysis_answer_path.py`](../backend/tests/test_data_analysis_answer_path.py)
+  and [`verify-result-preview.mjs`](../frontend/my-app/scripts/verify-result-preview.mjs).
 
 ### P22. Charts
 
@@ -693,7 +736,7 @@ chart from the finished table. The question doesn't have to ask for one:
 
 ### P23. The full result
 
-**Read.** The page only gets the first 20 rows ([`previews.py:29`](../backend/scripts/data_analysis_agent/runtime/execution/results/previews.py#L29)),
+**Read.** The page only gets the first 20 rows ([`previews.py:30`](../backend/scripts/data_analysis_agent/runtime/execution/results/previews.py#L30)),
 and there is no way to open or download the rest. Each question also starts from
 zero, so a follow-up like "now only North" has nothing to build on.
 
@@ -857,7 +900,7 @@ comes from earlier tests.
 
 ### P42. An "Explain this" button
 
-**Idea**, not a bug. It needs [P21](#p21-written-answers) first.
+**Idea**, not a bug. It builds on [P21](#p21-written-answers).
 
 P21 gives every answer one plain sentence. Some questions, such as "Summarise this
 sheet", deserve a few more. A button under the answer asks for them, so the extra AI call
@@ -965,6 +1008,10 @@ numbers matched a separate calculation. Questions 17 to 20 were buttons in the p
   European numbers, top lists and private values, and an imported file, a top list and
   Edit mode by clicking in the real page. With repeats, that took 245 small AI calls and
   cost about $0.81.
+- **After fixing P21:** 7 questions with real Gemini, 2 of them in the real page. That took
+  14 small AI calls and cost about $0.05. The rest was free: the sentences for 695 tables
+  from plans that Gemini had made for earlier fixes, and the other cases in the real page
+  with a scripted AI.
 - **Trying other models for [P40](#p40-which-ai-model-to-use):** 4 questions each for GPT-6
   Luna and Claude Haiku 5.5, through the backend. That took 17 small AI calls and cost
   about $0.03.

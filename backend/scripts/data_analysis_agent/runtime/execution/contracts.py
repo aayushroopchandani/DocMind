@@ -132,6 +132,9 @@ class StepMetrics(BaseModel):
     output_columns: int = Field(ge=0)
     # Rows that a top 3 left out, although they are equal to number 3.
     tied_rows: int = Field(default=0, ge=0)
+    # And the ones that are equal to number 1. Then the table doesn't show every winner,
+    # so the sentence above it can't name just one of them.
+    tied_winners: int = Field(default=0, ge=0)
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 

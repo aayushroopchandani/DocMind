@@ -123,8 +123,11 @@ register(Operation(kind="sort_rows", apply=_apply_sort))
 def _ranked(
     step: TopRowsStep,
     frames: Mapping[str, pl.LazyFrame],
-) -> tuple[pl.LazyFrame, pl.Expr, pl.Expr]:
-    """Sort the rows, and tell which ones to keep and which equal ones to leave out."""
+) -> tuple[pl.LazyFrame, pl.Expr, dict[str, pl.Expr]]:
+    """Sort the rows, and tell which ones to keep and which equal ones to leave out.
+
+    The names of the last ones are the fields of `StepMetrics` that count them.
+    """
 
     frame = frames[step.input_alias]
     types = frame.collect_schema()
@@ -137,12 +140,12 @@ def _ranked(
         frame = sort_rows(frame, order)
 
     place = pl.int_range(pl.len())
-    last_place = step.limit - 1
+    first_place, last_place = 0, step.limit - 1
     if step.take == "last":
         place = pl.len() - 1 - place
-        last_place = -step.limit
+        first_place, last_place = -1, -step.limit
     kept = place < step.limit
-    tied = pl.lit(False)
+    tied = winners = pl.lit(False)
     if keys:
         # Two totals that show the same can differ far behind the decimal point.
         values = [
@@ -155,11 +158,14 @@ def _ranked(
             value.eq_missing(value.get(last_place, null_on_oob=True))
             for value in values
         )
+        # Someone who reads "highest sales" doesn't see that a second column decided.
+        winners = values[0].eq_missing(values[0].get(first_place, null_on_oob=True))
     if step.keep_ties:
         kept = kept | tied
-    left_out = tied & ~kept
+    left_out = {"tied_rows": tied & ~kept, "tied_winners": winners & ~kept}
     if step.group_by:
-        kept, left_out = (rows.over(step.group_by) for rows in (kept, left_out))
+        kept = kept.over(step.group_by)
+        left_out = {name: rows.over(step.group_by) for name, rows in left_out.items()}
     return frame, kept, left_out
 
 
@@ -176,7 +182,10 @@ def _count_top_rows(
     frames: Mapping[str, pl.LazyFrame],
 ) -> pl.LazyFrame:
     ranked, kept, left_out = _ranked(step, frames)
-    return ranked.select(rows=kept.sum(), tied_rows=left_out.sum())
+    return ranked.select(
+        rows=kept.sum(),
+        **{name: rows.sum() for name, rows in left_out.items()},
+    )
 
 
 register(

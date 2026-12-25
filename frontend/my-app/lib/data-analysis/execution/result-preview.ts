@@ -56,6 +56,8 @@ export interface PreviewTable {
   truncated: boolean;
   /** One line a reader can trust about how much they are looking at. */
   summary: string;
+  /** What the whole result shows, such as "South has the highest sales: 140.", or "". */
+  sentence: string;
 }
 
 const NUMERIC_TYPES: ReadonlySet<PlanDataType> = new Set<PlanDataType>([
@@ -79,46 +81,28 @@ function numberStyleFor(dataType: PlanDataType | null): NumberStyle {
   return "decimal";
 }
 
-function formatCell(
+/** A value as text, or null for one that is absent. The sentence uses it too. */
+function formatValue(
   value: string | number | boolean | null | undefined,
-  column: PreviewColumn,
-  numbers: Intl.NumberFormat,
-): PreviewCell {
-  const { align } = column;
-
-  if (value === null || value === undefined) return { text: EMPTY, align, muted: true };
-
-  if (typeof value === "boolean") {
-    return { text: value ? "true" : "false", align, muted: false };
-  }
+  dataType: PlanDataType | null,
+): string | null {
+  if (value === null || value === undefined || value === "") return null;
+  if (typeof value === "boolean") return value ? "true" : "false";
 
   if (typeof value === "number") {
-    if (!Number.isFinite(value)) return { text: EMPTY, align, muted: true };
-    const text = numbers.format(value);
-    return {
-      text: column.dataType === "percentage" ? `${text}%` : text,
-      align,
-      muted: false,
-    };
+    if (!Number.isFinite(value)) return null;
+    const text = numberFormatter(numberStyleFor(dataType)).format(value);
+    return dataType === "percentage" ? `${text}%` : text;
   }
 
-  if (value === "") return { text: EMPTY, align, muted: true };
-
-  if (column.dataType === "date" || column.dataType === "datetime") {
-    return {
-      text: formatInstant(value, column.dataType === "datetime"),
-      align,
-      muted: false,
-    };
+  if (dataType === "date" || dataType === "datetime") {
+    return formatInstant(value, dataType === "datetime");
   }
-
-  if (column.dataType === "period") {
-    return { text: formatPeriod(value), align, muted: false };
-  }
+  if (dataType === "period") return formatPeriod(value);
 
   // The publisher already caps text length and neutralises anything that could
   // go live in a grid, so this is shown as it arrived.
-  return { text: value, align, muted: false };
+  return value;
 }
 
 function describe(shown: number, total: number, truncated: boolean): string {
@@ -155,11 +139,11 @@ export function buildPreviewTable(
     };
   });
 
-  const formatters = columns.map((column) =>
-    numberFormatter(numberStyleFor(column.dataType)),
-  );
   const rows = preview.rows.map((row) =>
-    columns.map((column, index) => formatCell(row[column.key], column, formatters[index])),
+    columns.map(({ key, dataType, align }) => {
+      const text = formatValue(row[key], dataType);
+      return { text: text ?? EMPTY, align, muted: text === null };
+    }),
   );
 
   return {
@@ -169,6 +153,9 @@ export function buildPreviewTable(
     totalRows: preview.row_count,
     truncated: preview.truncated,
     summary: describe(preview.preview_row_count, preview.row_count, preview.truncated),
+    sentence: (preview.sentence ?? [])
+      .map(({ value, data_type }) => formatValue(value, data_type) ?? EMPTY)
+      .join(""),
   };
 }
 

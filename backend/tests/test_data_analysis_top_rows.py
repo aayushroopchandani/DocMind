@@ -141,6 +141,28 @@ class TopRowsOperationTests(NativeEngineTestCase):
                     (orders, tied_rows),
                 )
 
+    def test_the_equal_winners_that_are_left_out(self) -> None:
+        """Then the sentence above the table can't name just one of them (P21)."""
+
+        best = _by("sales")
+        for step, tied_winners in (
+            (_top(1, best), 1),
+            (_top(2, best), 0),
+            (_top(1, best, keep_ties=True), 0),
+            # Order 3 is newer than order 1, but it doesn't have higher sales.
+            (_top(1, best, _by("order")), 1),
+            (_top(1, best, take="last"), 0),
+            (_top(1, _by("sales", "ascending"), take="last"), 1),
+            (_top(1, best, group_by=("region",)), 2),
+            (_top(1), 0),
+        ):
+            with self.subTest(step.order_by, limit=step.limit, take=step.take):
+                result = self.run_recipe(
+                    [step], _SCHEMA, self.rows, result_alias="top_sales"
+                )
+                (metrics,) = result.step_metrics
+                self.assertEqual(metrics.tied_winners, tied_winners)
+
     def test_the_first_and_the_last_rows_of_the_sheet(self) -> None:
         for take, orders in (("first", [1, 2]), ("last", [5, 6])):
             with self.subTest(take):

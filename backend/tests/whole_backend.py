@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -19,7 +20,7 @@ from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
@@ -219,6 +220,35 @@ def notes_of(answer: dict[str, Any]) -> dict[str, str]:
     return {
         item["code"]: item["message"] for item in answer["run"]["warnings_summary"]
     }
+
+
+def sentence_of(preview: Mapping[str, Any]) -> str:
+    """Return the sentence above the table, with its values as the page writes them."""
+
+    return "".join(
+        _as_shown(part["value"], part["data_type"])
+        for part in preview.get("sentence", ())
+    )
+
+
+def _as_shown(value: Any, data_type: str | None) -> str:
+    """Do what `formatValue` in the page's result-preview.ts does."""
+
+    if isinstance(value, bool):
+        return str(value).lower()
+    if data_type == "date":
+        day = date.fromisoformat(value)
+        return f"{day:%b} {day.day}, {day.year}"
+    if data_type == "period" and re.fullmatch(r"\d{4}-\d\d", value):
+        return f"{date.fromisoformat(f'{value}-01'):%b %Y}"
+    if data_type == "period" and value.startswith("month-"):
+        return f"{date(2000, int(value.removeprefix('month-')), 1):%B}"
+    if isinstance(value, str):
+        return value
+    if data_type == "currency":
+        return f"{value:,.2f}"
+    number = f"{value:,.6f}".rstrip("0").rstrip(".")
+    return f"{number}%" if data_type == "percentage" else number
 
 
 def snapshot_from_the_page(question: Question) -> WorkbookRangeSnapshot:

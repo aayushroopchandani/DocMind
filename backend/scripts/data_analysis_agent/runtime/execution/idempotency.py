@@ -19,7 +19,9 @@ from ..models.plans import AnalysisPlan, PlanInputDataset, PlanStep
 from .native import semantics
 
 
-EXECUTION_KEY_VERSION = "1.0"
+# 1.1 saves a sentence with the result (P21). An older result has none, so a new
+# question calculates it once more instead of using it again.
+EXECUTION_KEY_VERSION = "1.1"
 
 
 def dataset_content_signature(dataset: PlanInputDataset) -> str:

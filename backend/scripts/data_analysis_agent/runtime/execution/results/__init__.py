@@ -11,6 +11,7 @@ from .previews import (
     MAX_PREVIEW_BYTES,
     MAX_PREVIEW_ROWS,
     ResultPreview,
+    SentencePart,
     build_preview,
 )
 from .reader import (
@@ -27,6 +28,7 @@ from .publisher import (
     publish_result,
     verify_bundle,
 )
+from .sentences import write_sentence
 from .serialization import (
     NULL_SENTINEL,
     RESULT_FORMAT_VERSION,
@@ -55,6 +57,7 @@ __all__ = [
     "ResultUnavailableError",
     "ResultPublicationError",
     "ResultSerializationError",
+    "SentencePart",
     "build_lineage",
     "build_preview",
     "build_schema_manifest",
@@ -66,4 +69,5 @@ __all__ = [
     "publish_result",
     "validate_result",
     "verify_bundle",
+    "write_sentence",
 ]

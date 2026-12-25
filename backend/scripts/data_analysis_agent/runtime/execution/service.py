@@ -149,6 +149,7 @@ class NativeExecutionService:
         run: RunAdmissionState,
         cancelled: CancellationCheck | None = None,
         fencing_token: int = 1,
+        with_sentence: bool = True,
         reporter: ExecutionProgressReporter | None = None,
     ) -> ExecutionOutcome:
         progress = reporter or NullExecutionProgressReporter()
@@ -274,6 +275,7 @@ class NativeExecutionService:
                 output_path=output_path,
                 limits=self._limits,
                 workbook_bound=_writes_workbook(plan),
+                with_sentence=with_sentence,
                 reporter=progress,
             )
             if not publication.succeeded:

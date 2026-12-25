@@ -40,6 +40,7 @@ MIRRORED_TYPES = (
     (EXECUTION_TYPES, "ExecutionStageView", "ExecutionStageView"),
     (EXECUTION_TYPES, "ExecutionMetrics", "ExecutionMetrics"),
     (EXECUTION_TYPES, "ResultPreview", "ResultPreview"),
+    (EXECUTION_TYPES, "SentencePart", "SentencePart"),
     (EXECUTION_TYPES, "PlanColumn", "PlanColumn"),
     (EXECUTION_TYPES, "ExecutionResponse", "ExecutionResponse"),
     (EXECUTION_TYPES, "ExecutionPreviewResponse", "ExecutionPreviewResponse"),

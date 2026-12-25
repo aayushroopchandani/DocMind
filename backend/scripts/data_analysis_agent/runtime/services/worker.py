@@ -1322,6 +1322,10 @@ class DurableAnalysisWorker:
                 return False
             return latest.cancellation_requested
 
+        planning_notes = (summary or {}).get(
+            "warnings_summary",
+            current.warnings_summary,
+        )
         outcome = await self._execution_service.execute(
             plan=plan,
             # Stage progress goes onto the same durable stream as every other
@@ -1344,6 +1348,9 @@ class DurableAnalysisWorker:
             # The lease attempt is the fencing token: a worker whose lease was
             # taken over cannot publish over the attempt that replaced it.
             fencing_token=lease_attempt,
+            # "€200" and "$100" count as 200 and 100, so no sentence says which one is
+            # higher.
+            with_sentence=all(note.code != "mixed_units" for note in planning_notes),
         )
         elapsed_ms = (monotonic() - started) * 1000
 
@@ -1380,13 +1387,12 @@ class DurableAnalysisWorker:
 
         summary = {**(summary or {}), **_execution_linkage(outcome)}
         if outcome.row_count == 0 or outcome.tied_rows:
-            notes = summary.get("warnings_summary", current.warnings_summary)
             note = (
                 _tied_rows_note(plan, outcome.tied_rows)
                 if outcome.tied_rows
                 else _empty_result_note(plan)
             )
-            summary["warnings_summary"] = (note, *notes)[:100]
+            summary["warnings_summary"] = (note, *planning_notes)[:100]
         await self._state_machine.transition(
             user_id=run.user_id,
             run_id=run.run_id,

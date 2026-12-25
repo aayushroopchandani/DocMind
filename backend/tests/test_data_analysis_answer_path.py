@@ -159,6 +159,7 @@ from tests.whole_backend import (
     notes_of,
     rows_of,
     run_apart,
+    sentence_of,
 )
 
 
@@ -1736,6 +1737,56 @@ class WholeAnswerPathTests(unittest.TestCase):
             rows_of(self.answers[name]),
             [[name, expected[name]] for name in sorted(expected)],
         )
+
+    def test_every_answer_has_a_sentence(self) -> None:
+        """P21: every answer was only a table."""
+
+        south, north = "South has the highest", "North has the highest"
+        same_sheet = (
+            "dates",
+            "wording",
+            "asks for a write",
+            "needs approval",
+            "busy first step",
+            "busy for a moment",
+            "edit mode",
+            "asked once",
+            # The same calculation as the one before it, so it wasn't done again.
+            "asked again",
+        )
+        for name, sentence in {
+            **dict.fromkeys(same_sheet, f"{south} total sales: 4,300."),
+            "European numbers": f"{north} total sales: 2,150.",
+            "odd cells elsewhere": f"{north} total sales: 130.",
+            "pending": f"{north} total sales: 100.",
+            "without pending": f"{north} total sales: 100.",
+            "total row": f"{north} total sales: 100.",
+            "target below": f"{north} total sales: 100.",
+            "a column per month": f"{north} total sales: 130.",
+            "repeated rows": f"{north} total sales: 200.",
+            "empty row": f"{north} total sales: 230.",
+            "two tables": f"{north} total sales: 230.",
+            "loose cells": f"{north} total sales: 230.",
+            "per room": "Room 10 has the highest total sales: 120.",
+            "monthly": "The month of Jan 1, 2025 has the highest total sales: 5,200.5.",
+            "per quarter": "Total sales for 2025 Q1: 11,700.75.",
+            "per weekday": "When 6 (1 = Monday) has the highest total sales: 5,600.",
+            "the 2 highest": "The top 2 by sales: A-17 (500) and B-4 (300).",
+            "highest per region": "A-17 has the highest sales: 500.",
+            "one month": "2 of 3 rows match this question.",
+            "last month": "1 of 6 rows matches this question.",
+            "odd cells in a list": "The table has 4 rows.",
+            # A note says that there are no rows, and why.
+            "nothing missing": "",
+            "no such region": "",
+            # Nobody knows if €200 is more than $100, so nothing is the highest here.
+            "words and currencies": "",
+        }.items():
+            with self.subTest(name):
+                self.assertEqual(
+                    sentence_of(self.answers[name]["result"]["preview"]),
+                    sentence,
+                )
 
     def test_a_sheet_with_a_date_column(self) -> None:
         """P2 to P6, and P8: the plan also suggests a write in Ask mode."""
