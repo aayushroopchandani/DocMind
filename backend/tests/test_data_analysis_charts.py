@@ -1914,7 +1914,10 @@ class WholeChartPathTests(unittest.TestCase):
                     False,
                 )
                 self.assertEqual(answer["run"]["status"], "succeeded")
-                self.assertEqual(answer["plan"]["prompt_version"], "2.8.0")
+                self.assertEqual(
+                    answer["plan"]["prompt_version"],
+                    PLANNER_PROMPT_VERSION,
+                )
 
     def test_two_numbers_per_region(self) -> None:
         chart = self._chart("two numbers")

@@ -100,6 +100,12 @@ export interface AnalysisRun {
   resume_count: number;
   parent_run_id: string | null;
   root_run_id: string | null;
+  /**
+   * The answer that a follow-up question builds on, and the questions of that thread,
+   * oldest first (P23). A backend that is older than this page doesn't send them.
+   */
+  follows_run_id?: string | null;
+  earlier_prompts?: string[];
   version: number;
   last_event_sequence: number;
   input_artifact_version_ids: string[];

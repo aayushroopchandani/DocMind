@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid4
 
+from ..follow_up import earlier_questions
 from ..models import (
     AnalysisEventType,
     AnalysisRun,
@@ -75,6 +76,10 @@ class InvalidRunCursorError(AnalysisRunServiceError):
 
 class InvalidRunResumeError(AnalysisRunServiceError):
     """A run cannot be resumed using the requested lifecycle operation."""
+
+
+class InvalidFollowUpError(AnalysisRunServiceError):
+    """The answer that a follow-up question builds on isn't this user's to follow."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -182,6 +187,22 @@ class AnalysisRunService:
             and request.pdf_context.chat_id is not None
             else request.workspace_id
         )
+        earlier_prompts: tuple[str, ...] = ()
+        if request.follows_run_id is not None:
+            followed = await self._store.get_run(
+                user_id=user_id,
+                run_id=request.follows_run_id,
+            )
+            # Another user's run and one that doesn't exist get the same answer.
+            if followed is None or followed.workspace_id != request.workspace_id:
+                raise InvalidFollowUpError(
+                    "The answer that this question follows can't be found. "
+                    "Ask it as a new question."
+                )
+            earlier_prompts = earlier_questions(
+                followed.prompt,
+                followed.earlier_prompts,
+            )
         now = datetime.now(timezone.utc)
         run = AnalysisRun(
             run_id=str(uuid4()),
@@ -192,6 +213,8 @@ class AnalysisRunService:
             request_fingerprint=fingerprint,
             mode=request.mode,
             prompt=request.prompt,
+            follows_run_id=request.follows_run_id,
+            earlier_prompts=earlier_prompts,
             privacy_mode=request.privacy_mode,
             privacy_summary=PrivacySummary(mode=request.privacy_mode),
             active_artifact_id=active_artifact_id,
@@ -273,7 +296,9 @@ class AnalysisRunService:
                 workspace_id=request.workspace_id,
                 context=context,
                 active_artifact=request.active_artifact,
-                question=request.prompt,
+                # With the earlier questions of a follow-up: "and as a share of
+                # sales?" still needs the "Total assets" row that the first one named.
+                question=creation.run.question_in_full(),
             )
         except Exception as exc:
             permanent_error = _permanent_input_error(exc)
@@ -483,6 +508,8 @@ class AnalysisRunService:
             ],
             "documents": list(source.selected_document_ids),
         }
+        if source.follows_run_id is not None:
+            semantic_resume["follows"] = source.follows_run_id
         fingerprint = hashlib.sha256(
             json.dumps(
                 semantic_resume,
@@ -524,6 +551,9 @@ class AnalysisRunService:
             request_fingerprint=fingerprint,
             mode=source.mode,
             prompt=source.prompt,
+            # A follow-up question that is tried again is still a follow-up question.
+            follows_run_id=source.follows_run_id,
+            earlier_prompts=source.earlier_prompts,
             privacy_mode=source.privacy_mode,
             privacy_summary=source.privacy_summary,
             active_artifact_id=source.active_artifact_id,
@@ -702,6 +732,7 @@ __all__ = [
     "AnalysisRunService",
     "AnalysisRunServiceError",
     "AnalysisRuntimeUnavailableError",
+    "InvalidFollowUpError",
     "InvalidRunCursorError",
     "InvalidRunResumeError",
 ]

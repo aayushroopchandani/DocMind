@@ -40,7 +40,9 @@ LEGACY_PLAN_VERSION = "1.0"
 # 2.4.0 says when the data can't answer, that an empty table is an answer, and what
 # counts once: a total instead of its rows, copies of a row, a fixed amount per group.
 # 2.8.0 lets the planner choose a bar or a line chart for the result (P22).
-PLANNER_PROMPT_VERSION = "2.8.0"
+# 2.9.0 adds how to read a follow-up question (P23). Only a follow-up question gets
+# that paragraph: every other question is sent with the text of 2.8.0.
+PLANNER_PROMPT_VERSION = "2.9.0"
 # 2.1.0 unifies the literal/compatibility rules onto planning/type_system.py and
 # adds the Phase 9.1.3 selective early-approval reasons.
 PLAN_VALIDATOR_VERSION = "2.1.0"

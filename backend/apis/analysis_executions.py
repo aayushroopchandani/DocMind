@@ -3,11 +3,14 @@
     GET .../execution           what ran, how much it moved, and how it ended
     GET .../execution/preview   the bounded result sample
     GET .../execution/chart     the chart under it, from the full result
+    GET .../execution/rows      some rows of the full result, from any row on
+    GET .../execution/download  the full result as an Excel or a CSV file
 
 The split is deliberate. The first route answers from MongoDB alone, so a client
-watching a run can poll it without touching blob storage. Only the other two spend
+watching a run can poll it without touching blob storage. Only the others spend
 a download, and only on a result that has actually published. The chart has a route
-of its own, so that a problem with it can never cost the table.
+of its own, so that a problem with it can never cost the table. The last two are only
+used when the user asks for more than the sample (P23 in docs/known-problems.md).
 
 Nothing here exposes how an execution is addressed internally. The execution key
 is a deterministic content hash used for idempotency and cache lookup; the
@@ -22,7 +25,16 @@ from datetime import datetime
 from typing import Annotated, Protocol, cast
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response, status
+from fastapi import (
+    APIRouter,
+    Depends,
+    Header,
+    HTTPException,
+    Query,
+    Request,
+    Response,
+    status,
+)
 from pydantic import BaseModel, ConfigDict
 
 from apis.analysis_plans import AnalysisPlanAPIService, get_analysis_planning_service
@@ -35,6 +47,14 @@ from apis.deps import current_user_id, verify_internal_secret
 from scripts.data_analysis_agent.runtime.execution.results.charts import (
     ChartAnswer,
     ResultChart,
+    question_about_the_chart,
+)
+from scripts.data_analysis_agent.runtime.execution.results.full_result import (
+    CONTENT_TYPES,
+    MAX_PAGE_ROWS,
+    FileKind,
+    ResultRowsPage,
+    ResultTooBigError,
 )
 from scripts.data_analysis_agent.runtime.execution.results.previews import (
     ResultPreview,
@@ -107,6 +127,25 @@ class AnalysisExecutionAPIService(Protocol):
         question: str,
         mixed_units: bool = False,
     ) -> tuple[AnalysisExecution, ChartAnswer]: ...
+
+    async def read_rows(
+        self,
+        *,
+        user_id: str,
+        run_id: str,
+        execution_id: str | None = None,
+        offset: int = 0,
+        limit: int = MAX_PAGE_ROWS,
+    ) -> tuple[AnalysisExecution, ResultRowsPage]: ...
+
+    async def read_file(
+        self,
+        *,
+        user_id: str,
+        run_id: str,
+        execution_id: str | None = None,
+        kind: FileKind,
+    ) -> tuple[AnalysisExecution, bytes]: ...
 
 
 def get_analysis_execution_service(request: Request) -> AnalysisExecutionAPIService:
@@ -229,12 +268,26 @@ class ExecutionChartResponse(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
 
+class ExecutionRowsResponse(BaseModel):
+    """Some rows of the full result, bound to the result they were read from."""
+
+    execution_id: str
+    #: The same hash as the sample's, so the page can tell that both show one result.
+    content_hash: str | None
+    page: ResultRowsPage
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
 def _execution_error(error: Exception) -> None:
     if isinstance(error, (ExecutionNotFoundError, AnalysisRunNotFoundError)):
         raise HTTPException(
             status_code=404,
             detail="Analysis execution not found",
         ) from error
+    if isinstance(error, ResultTooBigError):
+        # Written for the user: it says which file to take instead.
+        raise HTTPException(status_code=413, detail=str(error)) from error
     if isinstance(error, ResultUnavailableError):
         # The execution is real and readable; it just has no published result
         # to sample yet. That is a state conflict, not a missing resource.
@@ -372,7 +425,8 @@ async def get_run_execution_chart(
             run_id=str(run_id),
             execution_id=run.current_execution_id,
             plan=plan,
-            question=run.prompt,
+            # For a follow-up question, an earlier one can have asked for the chart.
+            question=question_about_the_chart(run.prompt, run.earlier_prompts),
             # "€200" and "$100" count as 200 and 100. The sentence is left out
             # then as well.
             mixed_units=any(
@@ -390,11 +444,98 @@ async def get_run_execution_chart(
     )
 
 
+@router.get(
+    "/{run_id}/execution/rows",
+    response_model=ExecutionRowsResponse,
+)
+async def get_run_execution_rows(
+    run_id: UUID,
+    response: Response,
+    offset: int = Query(default=0, ge=0, le=10_000_000),
+    limit: int = Query(default=MAX_PAGE_ROWS, ge=1, le=MAX_PAGE_ROWS),
+    trace_id: TraceId = None,
+    user_id: str = Depends(current_user_id),
+    _: None = Depends(verify_internal_secret),
+    runs: AnalysisRunAPIService = Depends(get_analysis_run_service),
+    executions: AnalysisExecutionAPIService = Depends(
+        get_analysis_execution_service
+    ),
+) -> ExecutionRowsResponse:
+    """Return rows of this run's full result, for the table that the user opens."""
+
+    response.headers["Cache-Control"] = "no-store"
+    if trace_id:
+        response.headers["X-Request-ID"] = trace_id
+    try:
+        run = await _authorized_run(run_id=run_id, user_id=user_id, runs=runs)
+        execution, page = await executions.read_rows(
+            user_id=user_id,
+            run_id=str(run_id),
+            execution_id=run.current_execution_id,
+            offset=offset,
+            limit=limit,
+        )
+    except Exception as error:  # narrowed by _execution_error
+        _execution_error(error)
+        raise  # pragma: no cover - _execution_error always raises
+    return ExecutionRowsResponse(
+        execution_id=execution.execution_id,
+        content_hash=execution.result_content_hash,
+        page=page,
+    )
+
+
+@router.get(
+    "/{run_id}/execution/download",
+    responses={200: {"content": {value: {} for value in CONTENT_TYPES.values()}}},
+    response_class=Response,
+)
+async def download_run_execution_result(
+    run_id: UUID,
+    kind: FileKind = Query(default="xlsx", alias="format"),
+    trace_id: TraceId = None,
+    user_id: str = Depends(current_user_id),
+    _: None = Depends(verify_internal_secret),
+    runs: AnalysisRunAPIService = Depends(get_analysis_run_service),
+    executions: AnalysisExecutionAPIService = Depends(
+        get_analysis_execution_service
+    ),
+) -> Response:
+    """Return this run's full result as a file: every row, under its column names."""
+
+    try:
+        run = await _authorized_run(run_id=run_id, user_id=user_id, runs=runs)
+        _execution, content = await executions.read_file(
+            user_id=user_id,
+            run_id=str(run_id),
+            execution_id=run.current_execution_id,
+            kind=kind,
+        )
+    except Exception as error:  # narrowed by _execution_error
+        _execution_error(error)
+        raise  # pragma: no cover - _execution_error always raises
+    headers = {
+        # The page names the file after the question. This name is for a download
+        # that doesn't come from the page, and it holds nothing of the user's.
+        "Content-Disposition": f'attachment; filename="result.{kind}"',
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+    }
+    if trace_id:
+        headers["X-Request-ID"] = trace_id
+    return Response(
+        content=content,
+        media_type=CONTENT_TYPES[kind],
+        headers=headers,
+    )
+
+
 __all__ = [
     "AnalysisExecutionAPIService",
     "ExecutionChartResponse",
     "ExecutionPreviewResponse",
     "ExecutionResponse",
+    "ExecutionRowsResponse",
     "ExecutionStageView",
     "ExecutionView",
     "get_analysis_execution_service",

@@ -8,6 +8,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from ..follow_up import MAX_EARLIER_QUESTIONS, question_in_full
 from .privacy import AnalysisPrivacyMode, PrivacySummary
 
 
@@ -191,6 +192,14 @@ class AnalysisRun(BaseModel):
     # a fresh run and records immutable lineage back to the original request.
     parent_run_id: str | None = Field(default=None, max_length=36)
     root_run_id: str | None = Field(default=None, max_length=36)
+    # A follow-up question names the answer that it builds on, and keeps the questions
+    # of that thread, oldest first (P23 in docs/known-problems.md). They are copied
+    # when it is asked, so they stay whatever happens to the earlier runs.
+    follows_run_id: str | None = Field(default=None, max_length=36)
+    earlier_prompts: tuple[str, ...] = Field(
+        default=(),
+        max_length=MAX_EARLIER_QUESTIONS,
+    )
     worker_id: str | None = Field(default=None, max_length=200)
     lease_expires_at: datetime | None = None
     lease_attempt: int = Field(default=0, ge=0)
@@ -253,7 +262,13 @@ class AnalysisRun(BaseModel):
         validate_default=True,
     )
 
-    @field_validator("run_id", "parent_run_id", "root_run_id", mode="before")
+    @field_validator(
+        "run_id",
+        "parent_run_id",
+        "root_run_id",
+        "follows_run_id",
+        mode="before",
+    )
     @classmethod
     def normalize_run_id(cls, value: object) -> str | None:
         if value is None:
@@ -509,6 +524,14 @@ class AnalysisRun(BaseModel):
             raise ValueError("resumed run lineage must include parent and root IDs")
         if self.parent_run_id == self.run_id or self.root_run_id == self.run_id:
             raise ValueError("a run cannot be its own lineage ancestor")
+        if self.follows_run_id == self.run_id:
+            raise ValueError("a question cannot follow its own answer")
+        if (self.follows_run_id is None) != (not self.earlier_prompts):
+            raise ValueError(
+                "a follow-up question needs the answer and the questions it follows"
+            )
+        if any(not question.strip() for question in self.earlier_prompts):
+            raise ValueError("an earlier question cannot be empty")
         plan_values = (
             self.current_plan_id,
             self.current_plan_revision,
@@ -553,6 +576,15 @@ class AnalysisRun(BaseModel):
                     "rejected runs require a rejected plan or patch"
                 )
         return self
+
+    def question_in_full(self) -> str:
+        """Return the question as every step reads it.
+
+        A follow-up question comes with the earlier ones that it follows, in one line.
+        Any other question is returned exactly as the user wrote it.
+        """
+
+        return question_in_full(self.prompt, self.earlier_prompts)
 
 
 __all__ = [

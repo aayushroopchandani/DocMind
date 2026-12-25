@@ -11,6 +11,7 @@ import {
   SheetHeader,
   SheetTitle,
 } from "@/components/ui/sheet";
+import { followUpLine } from "@/lib/data-analysis/follow-up";
 import { runStatusLabel, stopReasons } from "@/lib/data-analysis/run-status";
 import { useAnalysisRuns } from "@/components/data-analysis/analysis-run-provider";
 import { useWorkspace } from "@/components/data-analysis/workspace-provider";
@@ -57,6 +58,11 @@ export function RunHistorySheet() {
                       <p className="line-clamp-2 min-w-0 flex-1 text-xs font-medium text-foreground">{run.prompt}</p>
                       <Badge variant="outline">{runStatusLabel(run)}</Badge>
                     </div>
+                    {followUpLine(run) ? (
+                      <p className="mt-1 line-clamp-2 text-[11px] text-muted-foreground">
+                        {followUpLine(run)}
+                      </p>
+                    ) : null}
                     <p className="mt-1 text-[11px] capitalize text-muted-foreground">
                       {run.mode}
                     </p>

@@ -12,6 +12,7 @@ from pydantic import ValidationError
 
 from config.settings import settings
 from scripts.data_analysis_agent.ai_service import ask_model
+from scripts.data_analysis_agent.runtime.follow_up import for_a_follow_up
 from scripts.data_analysis_agent.runtime.observability import measure_llm_call
 
 from ...models.requirements import (
@@ -77,6 +78,28 @@ For a filter, filter_operator must be one of equals, not_equals, greater_than,
 greater_than_or_equal, less_than, less_than_or_equal, in, contains, or between.
 For non-filter requirements, use null filter_operator and an empty filter_values list."""
 
+# Only a follow-up question gets this, after the instructions above. Any other question
+# is sent with exactly the instructions that it had before (P23 in
+# docs/known-problems.md).
+REQUIREMENTS_FOLLOW_UP_PROMPT = """user_request holds a follow-up question and the
+earlier questions that it follows, in the order in which they were asked. Extract what
+the follow-up question needs. Read it as a change to the earlier questions: keep their
+metrics, dimensions and filters unless the follow-up question changes them. After
+"Compare sales by region", the follow-up question "now only North" still needs the
+sales metric and the region dimension, and adds a filter on North. When the follow-up
+question is complete on its own and about something else, extract only that."""
+
+
+def requirements_instructions(question: str) -> str:
+    """Return this step's instructions for the question."""
+
+    return (
+        REQUIREMENTS_SYSTEM_PROMPT
+        + "\n\n"
+        + REQUIREMENTS_JSON_INSTRUCTIONS
+        + for_a_follow_up(question, REQUIREMENTS_FOLLOW_UP_PROMPT)
+    )
+
 
 class AsyncRequirementsGenerator(Protocol):
     async def ainvoke(self, input: Any, **kwargs: Any) -> Any: ...
@@ -131,13 +154,7 @@ class RequirementsExtractor:
             "selected_source_count": len(request.selected_source_ids),
         }
         messages: list[Any] = [
-            SystemMessage(
-                content=(
-                    REQUIREMENTS_SYSTEM_PROMPT
-                    + "\n\n"
-                    + REQUIREMENTS_JSON_INSTRUCTIONS
-                )
-            ),
+            SystemMessage(content=requirements_instructions(request.query)),
             HumanMessage(content=json.dumps(payload, ensure_ascii=False)),
         ]
         attempts = min(

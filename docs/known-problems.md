@@ -4,18 +4,22 @@ Checked on 23 December 2026 at commit `5ac7153`, first with a scripted AI and
 then with real Gemini models. [remaining.md](../remaining.md) is mostly about
 Edit mode and covers none of these problems.
 
-**In short:** P1 to P22 are fixed, and so are P31 to P38 and P43. With real Gemini, the agent
+**In short:** P1 to P23 are fixed, and so are P31 to P38 and P43. With real Gemini, the agent
 got all 16 [data questions](#the-20-test-questions) right, nine times in a row. Sales
 land in the right month, "5 million" is 5000000, and a top 3 has 3 rows. A Total row, an
 empty row or a word such as `pending` no longer spoils an answer. If the agent has to
 guess or leaves something out, the panel says so. A short sentence above the table says
-what it shows, and a bar or line chart under it shows it when that helps.
+what it shows, and a bar or line chart under it shows it when that helps. Every row of a
+result can be opened or downloaded, and a follow-up such as "now only North" builds on
+the question before it.
 
-**Still missing:** the full result ([P23](#p23-the-full-result)), which ends
-[step 3](#step-3-not-built-yet), and PDFs in [step 4](#step-4-pdfs). Charts are bars and
-lines for now ([P45](#p45-more-chart-types)). One problem is open as well: the notes that
-Gemini writes on a plan card can be wrong
-([P44](#p44-geminis-notes-on-the-plan-card-can-be-wrong)).
+**Still missing:** PDFs in [step 4](#step-4-pdfs). Charts are bars and lines for now
+([P45](#p45-more-chart-types)). [Step 3](#step-3-sentences-charts-and-the-full-result) is
+built, but two checks with real Gemini are still open: follow-up questions, and the 16
+data questions for the whole step ([P23](#p23-the-full-result)). Two problems are open as
+well: the notes that Gemini writes on a plan card can be wrong
+([P44](#p44-geminis-notes-on-the-plan-card-can-be-wrong)), and every message of the page
+shows twice ([P46](#p46-messages-show-twice)).
 
 Each problem is marked **Tested** (seen happening) or **Read** (found in the
 code, not run).
@@ -61,12 +65,13 @@ Work from top to bottom. Tick a box when the problem is fixed and has a test.
 - [x] [P38. Order numbers show as "[redacted]"](#p38-order-numbers-show-as-redacted)
 - [x] [P43. A second question about the same sheet is refused](#p43-a-second-question-about-the-same-sheet-is-refused)
 - [ ] [P44. Gemini's notes on the plan card can be wrong](#p44-geminis-notes-on-the-plan-card-can-be-wrong)
+- [ ] [P46. Messages show twice](#p46-messages-show-twice)
 
-**Step 3: not built yet**
+**Step 3: sentences, charts and the full result**
 
 - [x] [P21. Written answers](#p21-written-answers)
 - [x] [P22. Charts](#p22-charts)
-- [ ] [P23. The full result](#p23-the-full-result)
+- [x] [P23. The full result](#p23-the-full-result)
 
 **Step 4: PDFs**
 
@@ -149,7 +154,7 @@ in P11, and one was still running when the test stopped.
 - **Why:** before it contacted the AI, LangChain unfolded the whole plan format.
   The format refers to itself in many places, so that takes about 62 trillion
   steps.
-- **What changed:** `JsonPlanner` in [`planner.py:250`](../backend/scripts/data_analysis_agent/runtime/planning/planner.py#L250)
+- **What changed:** `JsonPlanner` in [`planner.py:269`](../backend/scripts/data_analysis_agent/runtime/planning/planner.py#L269)
   asks the model for JSON directly. `PlanProposal` still checks every reply and
   refuses a bad one.
 
@@ -202,7 +207,7 @@ in P11, and one was still running when the test stopped.
 - **Why:** the plan used `compose_response`, a step that nothing can run yet.
 - **What changed:** Gemini is only offered steps that can run. The step is gone
   from [`capabilities.py:15`](../backend/scripts/data_analysis_agent/runtime/models/capabilities.py#L15)
-  and hidden in [`planner.py:182`](../backend/scripts/data_analysis_agent/runtime/planning/planner.py#L182).
+  and hidden in [`planner.py:201`](../backend/scripts/data_analysis_agent/runtime/planning/planner.py#L201).
   [P21](#p21-written-answers) adds the sentences with normal code instead.
 
 ### Tests and results for P2 to P6
@@ -694,12 +699,28 @@ fixing P21, but it's older than that.
   as [P21](#p21-written-answers) does for the sentence. Or at least show column names
   instead of `c_0003`.
 
-**Step 2 is done**, except for P44. All [20 questions](#the-20-test-questions) give a correct
-answer or a clear message. P35 to P38 turned up while fixing P32, and they are fixed as well.
+### P46. Messages show twice
+
+**Tested** on 25 December 2026 in the real page, while checking
+[P23](#p23-the-full-result). It was there before P23. Not fixed yet.
+
+- **What happens:** with a sheet open, every short message of the page shows twice: once
+  at the bottom in the middle, and once at the bottom right, inside the sheet. "The file
+  couldn't be downloaded. Try again." is one of them.
+- **Why:** the page and the sheet (Univer) both show messages with the library sonner,
+  version 2.0.7. It keeps one list of messages, and both places show the whole list.
+- **Where:** the page's own place is in [`data-analysis-shell.tsx:28`](../frontend/my-app/components/data-analysis/data-analysis-shell.tsx#L28).
+  Univer adds its place when a sheet opens.
+- **Idea for a fix**, not tried: give the page's place a name (`id`) and send the page's
+  messages there (`toasterId`). sonner 2.0.7 has both.
+
+**Step 2 is done**, except for P44 and P46. All [20 questions](#the-20-test-questions) give a
+correct answer or a clear message. P35 to P38 turned up while fixing P32, and they are fixed
+as well.
 
 ---
 
-## Step 3: not built yet
+## Step 3: sentences, charts and the full result
 
 ### P21. Written answers
 
@@ -763,12 +784,12 @@ lines. The other chart types are [P45](#p45-more-chart-types).
     is unknown or anything else is wrong, the chart is dropped. The table and the sentence
     are shown as always.
   - **Nothing new is saved.** The page asks for the chart when it shows an answer
-    ([`analysis_executions.py:335`](../backend/apis/analysis_executions.py#L335)), and the
+    ([`analysis_executions.py:388`](../backend/apis/analysis_executions.py#L388)), and the
     backend works it out again from the plan of that question. So an answer from the
     history shows its chart again. And two questions that share one calculation each get
     their own chart: bars for one, a line for the other.
 - **Where the first plan was wrong:** it wanted to switch on the chart step that the plan
-  format already has (`VisualizationStep`, [`plans.py:760`](../backend/scripts/data_analysis_agent/runtime/models/plans.py#L760)).
+  format already has (`VisualizationStep`, [`plans.py:762`](../backend/scripts/data_analysis_agent/runtime/models/plans.py#L762)).
   That loses the table:
   - Every step counts as a calculation, and the last one becomes the result
     ([`dag.py:97`](../backend/scripts/data_analysis_agent/runtime/execution/dag.py#L97)). With a chart step at the end there was no
@@ -777,9 +798,9 @@ lines. The other chart types are [P45](#p45-more-chart-types).
     refused the whole answer: a missing title, a wrong column or the type "pie".
 
   So the chart is a small field of its own in the plan, next to the steps
-  ([`plans.py:1002`](../backend/scripts/data_analysis_agent/runtime/models/plans.py#L1002)), and `VisualizationStep` stays hidden. If
+  ([`plans.py:1004`](../backend/scripts/data_analysis_agent/runtime/models/plans.py#L1004)), and `VisualizationStep` stays hidden. If
   Gemini writes a chart step anyway, the backend moves it into that field
-  ([`planner.py:663`](../backend/scripts/data_analysis_agent/runtime/planning/planner.py#L663)).
+  ([`planner.py:682`](../backend/scripts/data_analysis_agent/runtime/planning/planner.py#L682)).
 - **A wrong chart is worse than none**, so the code is strict:
   - Bars start at 0. An empty value is a gap, never a 0.
   - A line needs dates, months or numbers along the bottom. Names come in alphabetical
@@ -864,7 +885,8 @@ lines. The other chart types are [P45](#p45-more-chart-types).
   - Too many bars: bars over time keep the last 20, and other bars the 20 highest. If the
     table starts with the lowest one, they keep the 20 lowest. Two numbers per name leave
     room for 20 names, and five colors for 8.
-  - Gemini's rules have version 2.8.0 now ([`plans.py:43`](../backend/scripts/data_analysis_agent/runtime/models/plans.py#L43)). The
+  - Gemini's rules got version 2.8.0 with this fix, and 2.9.0 with
+    [P23](#p23-the-full-result) ([`plans.py:45`](../backend/scripts/data_analysis_agent/runtime/models/plans.py#L45)). The
     chart isn't part of a plan's fingerprint, so plans from before this fix stay valid.
   - `npx shadcn@latest add chart` also adds the package `cn` and a card component. The
     page needs neither, because it has its own `cn` in `lib/utils.ts`. Both were removed
@@ -883,12 +905,147 @@ lines. The other chart types are [P45](#p45-more-chart-types).
 
 ### P23. The full result
 
-**Read.** The page only gets the first 20 rows ([`previews.py:30`](../backend/scripts/data_analysis_agent/runtime/execution/results/previews.py#L30)),
-and there is no way to open or download the rest. Each question also starts from
-zero, so a follow-up like "now only North" has nothing to build on.
+**Fixed** on 25 December 2026, and checked in the real page with a scripted AI. Follow-up
+questions aren't checked with real Gemini yet.
 
-**Step 3 is done when** P23 is fixed too. Its first goal is reached: "Show monthly sales as
-a line chart" draws the right chart with one correct sentence above it.
+- **What happened:** the page only got the first 20 rows of a result
+  ([`previews.py:30`](../backend/scripts/data_analysis_agent/runtime/execution/results/previews.py#L30)),
+  and there was no way to open or download the rest. Each question also started from
+  zero, so a follow-up like "now only North" had nothing to build on.
+- **What changed, part 1: every row.** Under the 20 rows, the panel has two buttons now.
+  - **"Show all 450 rows"** opens the table in a larger view. It reads 200 rows at a time
+    ([`analysis_executions.py:448`](../backend/apis/analysis_executions.py#L448)), and
+    "Show more rows" gets the next ones. If the 20 rows are already all of them, the
+    button says "Larger view".
+  - **"Download"** saves every row as an Excel file or a CSV file
+    ([`analysis_executions.py:489`](../backend/apis/analysis_executions.py#L489)). The
+    file is named after the question, such as "Show all orders.xlsx".
+  - **Both read the result that is stored anyway**
+    ([`full_result.py`](../backend/scripts/data_analysis_agent/runtime/execution/results/full_result.py)).
+    Nothing new is saved, so answers from before this fix open and download too.
+  - **Only the user who asked** gets the rows, as with the 20 rows.
+  - **The larger view stops at 40,000 cells**, so that the page stays quick. It then says
+    "Showing 8,000 of 9,000 rows. The page stops here. Download the file to get all
+    9,000." A file always has every row.
+- **The files** are written for people. The stored file itself is never handed out: its
+  first row has names such as `c_0001`, an empty cell is `\N`, and February of a sheet
+  without years is `month-02`.
+  - **Both files** have the column names of the table, with the unit in the name, such as
+    "Margin (%)". The numbers under it are plain numbers. February is "February", as in
+    the page.
+  - **Excel:** one sheet, "Result", with a bold first row that stays in place. Text is
+    stored as text, so "00123" keeps its zeros and "=1+1" is never calculated. Dates are
+    real dates.
+  - **CSV:** opens in Excel with "€" and "é" intact. A text that would run as a formula
+    gets an apostrophe in front. A phone number such as "+49 170 1234567" stays as it is.
+  - **Excel comes first in the menu**, because it can say what is text. A CSV file can't,
+    so a spreadsheet that opens one turns "00123" into 123.
+  - **Too big for Excel:** over 2,000,000 cells, the backend answers "This result is too
+    big for an Excel file. Download it as CSV." A result has at most 250,000 cells today,
+    so this only matters if that limit is raised.
+- **What changed, part 2: follow-up questions.** Under an answer, the panel has a button
+  "Ask a follow-up". The question box then shows "Follow-up to: Compare sales by region",
+  and the next question builds on that one.
+  - **The new question keeps its thread:** the answer that it follows, and up to five
+    questions before it ([`follow_up.py`](../backend/scripts/data_analysis_agent/runtime/follow_up.py)).
+  - **Every step reads them in one line:**
+    `Earlier question: "Compare sales by region" Follow-up question: "now only North"`
+  - **There is no extra AI call.** Gemini reads that line in the two calls it makes
+    anyway, and writes a new plan.
+  - **The answer is calculated from the sheet again**, not from the older answer. So it
+    uses the sheet as it is now, and the older result doesn't have to be kept.
+  - **A normal question is sent exactly as before.** Only a follow-up adds one paragraph
+    to Gemini's rules ([`planner.py:148`](../backend/scripts/data_analysis_agent/runtime/planning/planner.py#L148)
+    and [`extractor.py:84`](../backend/scripts/data_analysis_agent/analysis/services/requirements/extractor.py#L84)).
+  - **The chart follows the thread too.** The newest question that says something about a
+    chart decides ([`charts.py:169`](../backend/scripts/data_analysis_agent/runtime/execution/results/charts.py#L169)).
+    After "Show monthly sales as a line chart", the follow-up "now only North" keeps the
+    line, and "make it a bar chart" changes it.
+  - **Only your own answers can be followed.** For another user's answer, or one that is
+    gone, the backend says "The answer that this question follows can't be found. Ask it
+    as a new question." ([`run_service.py:191`](../backend/scripts/data_analysis_agent/runtime/services/run_service.py#L191)).
+    The question stays in the box.
+- **When a question is a follow-up:** only when the user chose it, and the box shows it
+  ([`follow-up.ts`](../frontend/my-app/lib/data-analysis/follow-up.ts)).
+  - "Ask a follow-up" under an answer switches it on. The answer to a follow-up keeps it
+    on, so a thread goes on without another click.
+  - The ✕ in the box switches it off.
+  - It goes off by itself on another worksheet, and when another answer is opened. An
+    answer from the history, or after a reload, starts without it.
+  - If a follow-up gets no answer, such as "Needs more detail", the next question follows
+    the answer before it.
+  - The card and the history show the thread: "Follow-up to: Compare sales by region →
+    now only North".
+- **Why a button, and not a guess:** the page can't know if "now only North" belongs to
+  the answer above it. A wrong guess gives a wrong answer that looks right, such as "only
+  North" in a question about other data. With the button, the user sees what the question
+  builds on, and can drop it.
+- **Checked in the real page** with made-up data, a throwaway database and a scripted AI,
+  with the panel at its narrowest and at its widest. Every row in the page and in the
+  files matched a separate calculation.
+
+| Case | What the page shows |
+|---|---|
+| A list of 450 orders | "Showing 20 of 450 rows". The larger view shows 200, then 400, then all 450 |
+| The same list as a file | "Show all orders.xlsx" and "Show all orders.csv" with all 450 rows. Order numbers, phone numbers, dates and notes with quotes or a line break are unchanged |
+| Exactly 20 rows | "20 rows" and the button "Larger view" |
+| 21 rows | "Show all 21 rows" |
+| 60 rows with 30 columns | 13 rows under the answer. The larger view scrolls both ways |
+| Months in a sheet without years | "January" in the page and in both files |
+| No rows | "No rows", and neither button |
+| 9,000 rows | The view stops at 8,000 rows and says so. Both files have all 9,000 |
+| The rows can't be loaded | "The rows couldn't be loaded. Try again." The button "Try again" goes on where it stopped |
+| The file is too big for Excel | The backend's sentence about CSV |
+| The result isn't stored anymore | "This result isn't stored anymore. Ask the question again." |
+| An answer from before this fix | Opens and downloads like a new one |
+| "Compare sales by region", then "now only North" | North 2,600, with "Total sales for North: 2,600." |
+| Then "and by month" | North by month: 1,200, 900 and 500 |
+| ✕, then "What are the total sales?" | A new question, sent without a thread |
+| A follow-up to a line chart | Still a line, though the scripted AI chose bars |
+| A follow-up that gets "Needs more detail" | The box names the first question again, and the next question follows that one |
+| Another worksheet | The follow-up is off. Back on the first worksheet, it's on again |
+| An answer from the history | No follow-up, until the button is clicked |
+| The followed answer is gone | The backend's sentence, and the question stays in the box |
+| Edit mode | The same buttons, and a follow-up is planned from the same line |
+| A window 390 or 800 pixels wide | The larger view fits |
+
+- **Made up by the check:** in three of these cases, the page got an error in place of
+  the backend's reply: rows that can't be loaded, a file that is too big, and a result
+  that isn't stored anymore. The backend's own replies for them are in its tests.
+- **Not checked with real Gemini.** The scripted AI always gives the ideal plan. So these
+  checks show that the thread reaches the AI and that the plan is carried out. They
+  don't show that Gemini reads "now only North" the right way.
+- **Good to know:**
+  - In the page, a text longer than 120 characters is cut and ends with "…". A file has
+    the whole text.
+  - A file writes dates and months so that they sort by time: 2025-06-01 and "2025-06",
+    where the page writes "Jun 1, 2025" and "Jun 2025". A column with a date and a time
+    is text in a file.
+  - Each click on "Show more rows" reads the stored file again. With 9,000 rows, a click
+    took under half a second and the Excel file under one second. That was without the
+    real file storage.
+  - The larger view closes when the window gets wider or narrower than 1,024 pixels,
+    because the panel is built again there.
+  - Gemini's rules have version 2.9.0 now, and the rules for reading a question 1.5.0. So
+    what a question needs is worked out once more, also for a question that was asked
+    before.
+  - A thread keeps the last five questions before the new one. A very long one is cut
+    after 500 characters.
+  - Messages show twice with a sheet open. That was there before
+    ([P46](#p46-messages-show-twice)).
+- **Tests:** [`test_data_analysis_full_result.py`](../backend/tests/test_data_analysis_full_result.py)
+  has the rows, both files and the two routes. It also asks questions through the whole
+  backend and compares the rows and both files with a separate calculation.
+  [`test_data_analysis_follow_up.py`](../backend/tests/test_data_analysis_follow_up.py) has the thread,
+  Gemini's rules, the chart of a thread, and follow-ups through the whole backend. It also
+  checks that a normal question is sent as it was before this fix.
+  [`verify-full-result.mjs`](../frontend/my-app/scripts/verify-full-result.mjs) and
+  [`verify-analyst-panel.mjs`](../frontend/my-app/scripts/verify-analyst-panel.mjs) check the page's side.
+
+**Step 3 is built.** Its first goal is reached: "Show monthly sales as a line chart" draws
+the right chart with one correct sentence above it. Two checks with real Gemini are still
+open, because they cost money and need the owner's go-ahead: a few follow-up questions,
+and the 16 [data questions](#the-20-test-questions) for the whole step.
 
 ---
 
@@ -938,7 +1095,7 @@ allows 4 PDFs ([`settings.py:49`](../backend/config/settings.py#L49)).
 ### P27. One source per question
 
 **Read.** A question sends either the open sheet or one PDF
-([`analysis-run-provider.tsx:404`](../frontend/my-app/components/data-analysis/analysis-run-provider.tsx#L404)),
+([`analysis-run-provider.tsx:409`](../frontend/my-app/components/data-analysis/analysis-run-provider.tsx#L409)),
 so the agent can't compare the two. Leave this until charts work for both.
 
 ### P39. European numbers in a PDF
@@ -1014,11 +1171,11 @@ yet. Bar and line charts are."
 **For each new type:**
 
 - **Backend:** move it from `_NOT_YET` to `_DRAWN` in
-  [`charts.py:172`](../backend/scripts/data_analysis_agent/runtime/execution/results/charts.py#L172), and write its rules. A wrong
+  [`charts.py:188`](../backend/scripts/data_analysis_agent/runtime/execution/results/charts.py#L188), and write its rules. A wrong
   chart is worse than none. A pie, for example, only fits parts of one total. So no
   negative numbers, and at most five slices, because only five colors are checked. More
   slices need one slice for the rest.
-- **Gemini:** name the type in its rules ([`planner.py:88`](../backend/scripts/data_analysis_agent/runtime/planning/planner.py#L88))
+- **Gemini:** name the type in its rules ([`planner.py:89`](../backend/scripts/data_analysis_agent/runtime/planning/planner.py#L89))
   and raise `PLANNER_PROMPT_VERSION`.
 - **Page:** draw it in [`result-chart-card.tsx`](../frontend/my-app/components/data-analysis/analyst/result-chart-card.tsx),
   and add its cases to [`verify-result-chart.mjs`](../frontend/my-app/scripts/verify-result-chart.mjs).
@@ -1059,8 +1216,8 @@ comes from earlier tests.
 - **For now:** stay with Gemini. It's the fastest, and it got all 16 standard questions right.
 - **Try later:** GPT-6 Luna with less thinking, which should make it faster. Switch only if
   it gets all 16 standard questions right. Prices and models change, so compare again first.
-- **Where:** `DATA_ANALYSIS_PLANNER_MODEL` ([`planner.py:245`](../backend/scripts/data_analysis_agent/runtime/planning/planner.py#L245))
-  and `DATA_ANALYSIS_REQUIREMENTS_MODEL` ([`extractor.py:87`](../backend/scripts/data_analysis_agent/analysis/services/requirements/extractor.py#L87))
+- **Where:** `DATA_ANALYSIS_PLANNER_MODEL` ([`planner.py:264`](../backend/scripts/data_analysis_agent/runtime/planning/planner.py#L264))
+  and `DATA_ANALYSIS_REQUIREMENTS_MODEL` ([`extractor.py:110`](../backend/scripts/data_analysis_agent/analysis/services/requirements/extractor.py#L110))
   change only the data agent. PDF chat keeps `MAIN_LLM_MODEL`.
 
 ### P41. Every question pays for the same text
@@ -1072,7 +1229,7 @@ comes from earlier tests.
   gets that price.
 - **Why:** Gemini only recognises text at the start of a call, and at least 4,096 tokens of
   it. The question comes before most of the fixed text.
-- **Where:** `propose` in [`planner.py:300`](../backend/scripts/data_analysis_agent/runtime/planning/planner.py#L300), and `repair` below it.
+- **Where:** `propose` in [`planner.py:319`](../backend/scripts/data_analysis_agent/runtime/planning/planner.py#L319), and `repair` below it.
 - **Fix:** put `output_contract` before `planning_context`, then check with a few questions
   that the answers stay right and the cost drops.
 - **Saves:** up to 40%, when questions come within a few minutes of each other.
@@ -1202,4 +1359,7 @@ before there were charts ([P22](#p22-charts)), so they came back as a table.
 - **After building P22:** every case by clicking in the real page with a scripted AI, with
   the panel narrow and wide, and one of the six questions with real Gemini. That took 2
   small AI calls and cost about $0.01.
+- **After building P23:** every case by clicking in the real page with a scripted AI, with
+  the panel narrow and wide, and in small windows. There was no real Gemini call, so it
+  cost nothing. Follow-up questions still have to be asked with real Gemini.
 - **Not checked:** the real database and file storage, and signed-in use.

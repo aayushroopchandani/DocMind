@@ -166,6 +166,22 @@ def _type_in_the_question(question: str) -> str | None:
     return None if line == bars else "line" if line else "bar"
 
 
+def question_about_the_chart(question: str, earlier: Sequence[str] = ()) -> str:
+    """Return the question whose words decide about the chart.
+
+    For a follow-up question, that is the newest question of its thread that says
+    something about a chart (P23). After "Show sales by region as a pie chart", the
+    follow-up "make it a bar chart" asks for bars and no longer for a pie. And "now
+    only North" still wants the line that "Show monthly sales as a line chart" asked
+    for. `earlier` has the oldest question first.
+    """
+
+    for words in (question, *reversed(earlier)):
+        if _ASKS_FOR_ONE.search(words) or _ASKS_FOR_ANOTHER_TYPE.search(words):
+            return words
+    return question
+
+
 # ---------------------------------------------------------------------- the chart type
 
 
@@ -824,5 +840,6 @@ __all__ = [
     "ResultChart",
     "design_chart",
     "draw_chart",
+    "question_about_the_chart",
     "wants_no_chart",
 ]

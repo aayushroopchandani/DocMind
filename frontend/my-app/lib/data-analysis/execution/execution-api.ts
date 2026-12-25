@@ -11,14 +11,21 @@
  * no preview (409). Those are ordinary points in a run's life, and a caller
  * that had to catch and inspect an error to notice them would be reading prose
  * to make a control-flow decision.
+ *
+ * The rows and the file of the full result are different: the user asks for them
+ * with a result on the screen, so a result that isn't there is an error (P23).
  */
 
-import { readOptionalJson } from "@/lib/data-analysis/api-client";
+import { readJson, readOptionalJson } from "@/lib/data-analysis/api-client";
 import type {
   ExecutionChartResponse,
   ExecutionPreviewResponse,
   ExecutionResponse,
+  ExecutionRowsResponse,
 } from "@/lib/data-analysis/execution/execution-types";
+
+/** The files that a result can be downloaded as. */
+export type ResultFileKind = "xlsx" | "csv";
 
 /** The run has no execution record yet. */
 const NO_EXECUTION = [404] as const;
@@ -84,4 +91,43 @@ export async function getRunExecutionChart(
     signal: options.signal,
   });
   return readOptionalJson<ExecutionChartResponse>(response, NO_PUBLISHED_RESULT);
+}
+
+/**
+ * Fetch rows of this run's full result, from row `offset` on.
+ *
+ * The backend decides how many rows one reply holds: 200, or fewer for a wide
+ * result. `next_offset` in the reply is where to go on, or `null` at the end.
+ */
+export async function getRunExecutionRows(
+  runId: string,
+  options: { offset?: number; signal?: AbortSignal } = {},
+): Promise<ExecutionRowsResponse> {
+  const query = new URLSearchParams({ offset: String(options.offset ?? 0) });
+  const response = await fetch(executionUrl(runId, `/rows?${query}`), {
+    cache: "no-store",
+    signal: options.signal,
+  });
+  return readJson<ExecutionRowsResponse>(response);
+}
+
+/**
+ * Fetch this run's full result as a file: every row, under its column names.
+ *
+ * The backend refuses an Excel file for a result that is too big for one, and says
+ * to take the CSV file instead. That message arrives here as the error.
+ */
+export async function downloadRunExecutionResult(
+  runId: string,
+  kind: ResultFileKind,
+  options: { signal?: AbortSignal } = {},
+): Promise<Blob> {
+  const query = new URLSearchParams({ format: kind });
+  const response = await fetch(executionUrl(runId, `/download?${query}`), {
+    cache: "no-store",
+    signal: options.signal,
+  });
+  // `readJson` always throws here, with the backend's own words.
+  if (!response.ok) await readJson<never>(response);
+  return response.blob();
 }

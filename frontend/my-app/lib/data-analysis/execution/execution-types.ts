@@ -137,6 +137,30 @@ export interface ExecutionPreviewResponse {
   preview: ResultPreview;
 }
 
+/**
+ * Some rows of the full result, written like the sample (P23).
+ *
+ * The sample stops at 20 rows. The page asks for these when the user opens the whole
+ * result. Text that was cut ends with "…". Only the file has all of it.
+ */
+export interface ResultRowsPage {
+  /** The size of the whole result. */
+  row_count: number;
+  /** The place of the first of these rows in the result. The first row is 0. */
+  offset: number;
+  /** Where the next rows start, or `null` after the last one. */
+  next_offset: number | null;
+  columns: string[];
+  rows: Array<Record<string, string | number | boolean | null>>;
+}
+
+export interface ExecutionRowsResponse {
+  execution_id: string;
+  /** The result that the rows were read from, so they can be tied to its sample. */
+  content_hash: string | null;
+  page: ResultRowsPage;
+}
+
 /** One color of a chart: a number column, or one value of the column that splits it. */
 export interface ChartSeries {
   /** The label of a column, or a value from the table. */

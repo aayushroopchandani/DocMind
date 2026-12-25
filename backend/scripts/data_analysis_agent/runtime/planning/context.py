@@ -258,7 +258,8 @@ class PlanningContextBuilder:
             user_id=run.user_id,
             workspace_id=run.workspace_id,
             mode=run.mode,
-            prompt=run.prompt,
+            # A follow-up question comes with the earlier ones that it follows (P23).
+            prompt=run.question_in_full(),
             input_signature=compute_input_signature(input_tuple),
             requirements=requirements,
             input_datasets=input_tuple,

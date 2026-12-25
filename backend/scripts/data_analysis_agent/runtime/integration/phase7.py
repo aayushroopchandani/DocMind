@@ -571,7 +571,8 @@ class Phase7AnalysisAdapter:
             user_id=run.user_id,
             chat_id=run.chat_id,
             workspace_id=run.workspace_id,
-            query=run.prompt,
+            # A follow-up question comes with the earlier ones that it follows (P23).
+            query=run.question_in_full(),
             document_ids=run.selected_document_ids,
             pinned_datasets=pinned,
             privacy_mode=run.privacy_mode,

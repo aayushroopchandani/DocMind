@@ -4,6 +4,7 @@ import hashlib
 import json
 import re
 from typing import Literal, Self
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -132,6 +133,9 @@ class CreateAnalysisRunRequest(BaseModel):
     client_capabilities: AnalysisClientCapabilities = Field(
         default_factory=AnalysisClientCapabilities
     )
+    # The run whose answer this question builds on, for a follow-up question such as
+    # "now only North" (P23 in docs/known-problems.md).
+    follows_run_id: str | None = Field(default=None, max_length=36)
 
     model_config = ConfigDict(
         extra="forbid",
@@ -146,6 +150,16 @@ class CreateAnalysisRunRequest(BaseModel):
         if value is None:
             return ()
         return PdfRunContext.normalize_documents(value)
+
+    @field_validator("follows_run_id", mode="before")
+    @classmethod
+    def normalize_followed_run(cls, value: object) -> str | None:
+        if value is None:
+            return None
+        try:
+            return str(UUID(str(value).strip()))
+        except (ValueError, AttributeError) as exc:
+            raise ValueError("follows_run_id must be a valid UUID") from exc
 
     @model_validator(mode="after")
     def validate_sources(self) -> Self:
@@ -233,6 +247,10 @@ def request_fingerprint(request: CreateAnalysisRunRequest) -> str:
             else None
         ),
     }
+    if request.follows_run_id is not None:
+        # Only here for a follow-up question, so that every other request keeps the
+        # fingerprint that it had before follow-up questions existed.
+        payload["follows_run_id"] = request.follows_run_id
     encoded = json.dumps(
         payload,
         ensure_ascii=False,

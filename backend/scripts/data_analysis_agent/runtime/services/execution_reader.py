@@ -23,7 +23,9 @@ slower and a second place for the ownership rule to drift.
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import zlib
 
 from pydantic import ValidationError
 
@@ -34,12 +36,22 @@ from ..execution.results.charts import (
     design_chart,
     draw_chart,
 )
+from ..execution.results.full_result import (
+    MAX_PAGE_ROWS,
+    FileKind,
+    ResultRowsPage,
+    ResultTooBigError,
+    page_of_rows,
+    result_file,
+)
 from ..execution.results.previews import ResultPreview
 from ..execution.results.reader import (
     ExecutionPreviewReader,
     ExecutionResultReader,
+    ResultRows,
     ResultUnavailableError,
 )
+from ..execution.results.serialization import ResultSerializationError
 from ..models.executions import AnalysisExecution, ExecutionStatus
 from ..models.plans import AnalysisPlan
 from ..repositories.executions import (
@@ -229,6 +241,106 @@ class ExecutionReadService:
                 type(error).__name__,
             )
             return execution, ChartAnswer()
+
+    async def read_rows(
+        self,
+        *,
+        user_id: str,
+        run_id: str,
+        execution_id: str | None = None,
+        offset: int = 0,
+        limit: int = MAX_PAGE_ROWS,
+    ) -> tuple[AnalysisExecution, ResultRowsPage]:
+        """Return some rows of this run's full result, from `offset` on.
+
+        The sample stops at 20 rows. This is for the table that the user opens to see
+        the rest (P23 in docs/known-problems.md).
+        """
+
+        execution, result = await self._full_result(
+            user_id=user_id,
+            run_id=run_id,
+            execution_id=execution_id,
+        )
+        page = await _apart(
+            page_of_rows,
+            result.rows,
+            result.columns,
+            row_count=result.row_count,
+            offset=offset,
+            limit=limit,
+        )
+        return execution, page
+
+    async def read_file(
+        self,
+        *,
+        user_id: str,
+        run_id: str,
+        execution_id: str | None = None,
+        kind: FileKind,
+    ) -> tuple[AnalysisExecution, bytes]:
+        """Return this run's full result as an Excel or a CSV file."""
+
+        execution, result = await self._full_result(
+            user_id=user_id,
+            run_id=run_id,
+            execution_id=execution_id,
+        )
+        content = await _apart(
+            result_file,
+            kind,
+            result.rows,
+            result.columns,
+            row_count=result.row_count,
+        )
+        return execution, content
+
+    async def _full_result(
+        self,
+        *,
+        user_id: str,
+        run_id: str,
+        execution_id: str | None,
+    ) -> tuple[AnalysisExecution, ResultRows]:
+        execution = await self.get_for_run(
+            user_id=user_id,
+            run_id=run_id,
+            execution_id=execution_id,
+        )
+        if self._result_reader is None:
+            raise ResultUnavailableError(
+                "this deployment does not have result storage configured"
+            )
+        if execution.status is not ExecutionStatus.SUCCEEDED:
+            raise ResultUnavailableError(
+                "this execution has not published a result"
+            )
+        return execution, await self._result_reader.read(execution)
+
+
+async def _apart(function, /, *args, **settings):
+    """Read a stored result in another thread, so that the backend stays awake.
+
+    Its rows are unpacked and read while they are used, and that takes a moment for a
+    big result. A stored file that can't be read is a result that isn't there.
+    """
+
+    try:
+        return await asyncio.to_thread(function, *args, **settings)
+    except ResultTooBigError:
+        raise
+    except ResultSerializationError as error:
+        raise ResultUnavailableError(str(error)) from error
+    except (OSError, EOFError, ValueError, zlib.error) as error:
+        # Only the type: the message can hold a value from the table.
+        logger.warning(
+            "A stored result can't be read. error_code=%s",
+            type(error).__name__,
+        )
+        raise ResultUnavailableError(
+            "the stored result could not be read"
+        ) from error
 
 
 __all__ = ["ExecutionReadService"]

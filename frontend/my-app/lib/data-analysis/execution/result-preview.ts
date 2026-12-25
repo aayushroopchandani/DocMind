@@ -108,11 +108,48 @@ export function formatValue(
   return value;
 }
 
-function describe(shown: number, total: number, truncated: boolean): string {
+/** How much of a result is on the screen: "Showing 20 of 89 rows", or "89 rows". */
+export function describeShownRows(shown: number, total: number): string {
   if (total === 0) return "No rows";
   const noun = total === 1 ? "row" : "rows";
-  if (!truncated) return `${formatCount(total)} ${noun}`;
+  if (shown >= total) return `${formatCount(total)} ${noun}`;
   return `Showing ${formatCount(shown)} of ${formatCount(total)} ${noun}`;
+}
+
+/**
+ * Join column keys to the schema, so that headers read as labels.
+ *
+ * Without the schema, the keys are the headers and every value is text.
+ */
+export function previewColumns(
+  keys: readonly string[],
+  schema: readonly PlanColumn[] = [],
+): PreviewColumn[] {
+  const byKey = new Map(schema.map((column) => [column.key, column]));
+  return keys.map((key) => {
+    const declared = byKey.get(key);
+    const dataType = declared?.data_type ?? null;
+    return {
+      key,
+      label: declared?.label ?? key,
+      unit: declared?.unit ?? null,
+      dataType,
+      align: alignmentFor(dataType),
+    };
+  });
+}
+
+/** Write each value of some rows for its column. The full result uses it too (P23). */
+export function previewRows(
+  rows: ReadonlyArray<Record<string, string | number | boolean | null>>,
+  columns: readonly PreviewColumn[],
+): PreviewCell[][] {
+  return rows.map((row) =>
+    columns.map(({ key, dataType, align }) => {
+      const text = formatValue(row[key], dataType);
+      return { text: text ?? EMPTY, align, muted: text === null };
+    }),
+  );
 }
 
 /**
@@ -128,34 +165,19 @@ export function buildPreviewTable(
   preview: ResultPreview,
   schema: readonly PlanColumn[] = [],
 ): PreviewTable {
-  const byKey = new Map(schema.map((column) => [column.key, column]));
-
-  const columns: PreviewColumn[] = preview.columns.map((key) => {
-    const declared = byKey.get(key);
-    const dataType = declared?.data_type ?? null;
-    return {
-      key,
-      label: declared?.label ?? key,
-      unit: declared?.unit ?? null,
-      dataType,
-      align: alignmentFor(dataType),
-    };
-  });
-
-  const rows = preview.rows.map((row) =>
-    columns.map(({ key, dataType, align }) => {
-      const text = formatValue(row[key], dataType);
-      return { text: text ?? EMPTY, align, muted: text === null };
-    }),
-  );
+  const columns = previewColumns(preview.columns, schema);
 
   return {
     columns,
-    rows,
+    rows: previewRows(preview.rows, columns),
     shownRows: preview.preview_row_count,
     totalRows: preview.row_count,
     truncated: preview.truncated,
-    summary: describe(preview.preview_row_count, preview.row_count, preview.truncated),
+    summary: describeShownRows(
+      // A sample that isn't cut is the whole result, whatever its counts say.
+      preview.truncated ? preview.preview_row_count : preview.row_count,
+      preview.row_count,
+    ),
     sentence: (preview.sentence ?? [])
       .map(({ value, data_type }) => formatValue(value, data_type) ?? EMPTY)
       .join(""),

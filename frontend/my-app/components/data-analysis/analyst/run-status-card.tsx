@@ -4,6 +4,7 @@ import { useState } from "react";
 import { Pencil, RotateCcw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { AnalysisRun } from "@/lib/data-analysis/analysis-types";
+import { followUpLine } from "@/lib/data-analysis/follow-up";
 import {
   canTryAgain,
   needsAnotherQuestion,
@@ -26,6 +27,8 @@ interface Props {
 export function RunStatusCard({ run, onEditQuestion, onTryAgain }: Props) {
   const [starting, setStarting] = useState(false);
   const failed = run.status === "failed";
+  // A follow-up question is read together with the earlier ones, so they are shown.
+  const builtOn = followUpLine(run);
 
   const tryAgain = async () => {
     setStarting(true);
@@ -45,6 +48,14 @@ export function RunStatusCard({ run, onEditQuestion, onTryAgain }: Props) {
           : "border-border/70 bg-muted/20",
       )}
     >
+      {builtOn ? (
+        <p
+          className="mb-1 line-clamp-3 text-[11px] leading-relaxed text-muted-foreground"
+          title={builtOn}
+        >
+          {builtOn}
+        </p>
+      ) : null}
       <p className="line-clamp-2 text-xs font-medium text-foreground">
         {run.prompt}
       </p>

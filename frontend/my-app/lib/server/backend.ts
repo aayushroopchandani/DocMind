@@ -92,8 +92,16 @@ export async function passthrough(res: Response): Promise<Response> {
  * truncates the body rather than failing loudly. Letting the platform frame the
  * response costs nothing here; the browser reads a chunk to completion and
  * checks it against a checksum either way.
+ *
+ * The last two are for a result that is downloaded as a file. With them, a browser
+ * that opens the address itself saves the file and never shows it as a page.
  */
-const STREAMED_HEADERS = ["content-type", "cache-control"] as const;
+const STREAMED_HEADERS = [
+  "content-type",
+  "cache-control",
+  "content-disposition",
+  "x-content-type-options",
+] as const;
 
 /**
  * Forward a backend response without decoding its body.

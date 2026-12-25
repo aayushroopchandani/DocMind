@@ -11,7 +11,9 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from ...cache_normalization import canonical_query_cache_text
 
 ANALYSIS_REQUIREMENTS_VERSION = "1.9.0"
-REQUIREMENTS_PROMPT_VERSION = "1.4.0"
+# 1.5.0 adds how to read a follow-up question (P23 in docs/known-problems.md). Only a
+# follow-up question gets that paragraph.
+REQUIREMENTS_PROMPT_VERSION = "1.5.0"
 
 _SPACE_RE = re.compile(r"\s+")
 _SLUG_RE = re.compile(r"[^a-z0-9]+")

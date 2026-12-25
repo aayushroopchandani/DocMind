@@ -74,6 +74,7 @@ from scripts.data_analysis_agent.runtime.services.event_stream import (
 from scripts.data_analysis_agent.runtime.services.run_service import (
     AnalysisRunPage,
     AnalysisRunServiceError,
+    InvalidFollowUpError,
     InvalidRunCursorError,
     InvalidRunResumeError,
 )
@@ -247,6 +248,10 @@ class AnalysisRunView(BaseModel):
     paused_from_outcome: AnalysisRunOutcome | None
     parent_run_id: str | None
     root_run_id: str | None
+    #: The answer that a follow-up question builds on, and the questions of that
+    #: thread, oldest first. The page shows them above the question.
+    follows_run_id: str | None
+    earlier_prompts: tuple[str, ...]
     version: int
     last_event_sequence: int
     input_artifact_version_ids: tuple[str, ...]
@@ -380,6 +385,9 @@ def _raise_public_error(exc: Exception) -> None:
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Invalid analysis run cursor",
         ) from exc
+    if isinstance(exc, InvalidFollowUpError):
+        # Written for the user: the page shows it as it is.
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     if isinstance(exc, InvalidRunResumeError):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,

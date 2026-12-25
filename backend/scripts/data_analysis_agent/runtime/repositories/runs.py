@@ -187,6 +187,8 @@ _IMMUTABLE_MUTATION_FIELDS = frozenset(
         "privacy_mode",
         "parent_run_id",
         "root_run_id",
+        "follows_run_id",
+        "earlier_prompts",
         "created_at",
         "component_versions",
         "version",

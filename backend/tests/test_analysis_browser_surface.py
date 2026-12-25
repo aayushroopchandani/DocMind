@@ -46,6 +46,9 @@ BROWSER_REACHABLE_RUN_ROUTES = frozenset(
         ("GET", "/analysis/runs/{run_id}/execution/preview"),
         # The chart under the result table (P22).
         ("GET", "/analysis/runs/{run_id}/execution/chart"),
+        # Every row of the result, in the page and as a file (P23).
+        ("GET", "/analysis/runs/{run_id}/execution/rows"),
+        ("GET", "/analysis/runs/{run_id}/execution/download"),
         # Workbook patch lifecycle (Phase 9.11–9.12).
         ("GET", "/analysis/runs/{run_id}/patch"),
         ("POST", "/analysis/runs/{run_id}/patch/context"),

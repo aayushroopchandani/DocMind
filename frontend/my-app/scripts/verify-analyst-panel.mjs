@@ -6,6 +6,9 @@
  * and offered questions that the agent can't answer. The Approve button sent the
  * version of the sheet for plans that don't change it, and the backend refused that.
  *
+ * P23 is here too: which answer the next question follows, for a follow-up question
+ * such as "now only North".
+ *
  * Run with:  npm run verify:analyst-panel
  */
 
@@ -19,7 +22,7 @@ import { pathToFileURL } from "node:url";
 // `npm run typecheck` checks the types, so this only has to produce JavaScript.
 
 const workspace = mkdtempSync(join(tmpdir(), "analyst-panel-"));
-const modules = ["run-status.ts", "plan-approval.ts", "suggestions.ts"];
+const modules = ["run-status.ts", "plan-approval.ts", "suggestions.ts", "follow-up.ts"];
 for (const name of modules) {
   // They only import types from other modules, so those lines can go.
   const source = readFileSync(`lib/data-analysis/${name}`, "utf8")
@@ -45,6 +48,8 @@ const { answerNotes, canTryAgain, isWorking, needsAnotherQuestion, runStatusLabe
   await load("run-status.js");
 const { writeTargets } = await load("plan-approval.js");
 const { sheetSuggestions } = await load("suggestions.js");
+const { canStartFollowUp, earlierQuestions, followUpLine, followedAnswer, hasAnswer } =
+  await load("follow-up.js");
 
 let failed = 0;
 
@@ -286,8 +291,147 @@ check(
 check("no names above the columns", sheetSuggestions(sheet([[1, 2], [3, 4]])), []);
 check("an empty sheet", sheetSuggestions(sheet([[null]])), []);
 
+/* ---------------- P23: a follow-up question names the answer that it builds on ---------------- */
+
+const BOOK = "the-open-workbook";
+const OPEN = { artifactId: BOOK, worksheetName: "Sales" };
+const answered = (fields = {}) => ({
+  run_id: "run-1",
+  prompt: "Compare sales by region",
+  status: "succeeded",
+  outcome: "completed",
+  active_artifact_id: BOOK,
+  follows_run_id: null,
+  earlier_prompts: [],
+  ...fields,
+});
+const first = answered();
+const second = answered({
+  run_id: "run-2",
+  prompt: "now only North",
+  follows_run_id: "run-1",
+  earlier_prompts: ["Compare sales by region"],
+});
+const third = answered({
+  run_id: "run-3",
+  prompt: "and by month",
+  follows_run_id: "run-2",
+  earlier_prompts: ["Compare sales by region", "now only North"],
+});
+const firstAnswer = { runId: "run-1", question: "Compare sales by region" };
+const secondAnswer = { runId: "run-2", question: "now only North" };
+/** The user made the link with this run on the screen, and the Sales sheet open. */
+const linkedAt = (runId, worksheetName = "Sales") => ({ runId, worksheetName });
+
+check("a question is a new one until the user says otherwise", followedAnswer(first, OPEN, null), null);
+check("so its answer offers a follow-up", canStartFollowUp(first, OPEN, null), true);
+check("the button makes the next question a follow-up", followedAnswer(first, OPEN, linkedAt("run-1")), firstAnswer);
+check("and is gone while the link is on", canStartFollowUp(first, OPEN, linkedAt("run-1")), false);
+check(
+  "a link that was made under another answer doesn't count here",
+  followedAnswer(first, OPEN, linkedAt("run-9")),
+  null,
+);
+
+check(
+  "the answer to a follow-up goes on with the thread, once the panel says so",
+  followedAnswer(second, OPEN, linkedAt("run-2")),
+  secondAnswer,
+);
+check(
+  "an answer of a thread from the history starts without the link",
+  followedAnswer(third, OPEN, null),
+  null,
+);
+check("but it offers one", canStartFollowUp(third, OPEN, null), true);
+check(
+  "the link of the answer before it doesn't reach it",
+  followedAnswer(second, OPEN, linkedAt("run-1")),
+  null,
+);
+check("without a link, the button is there", canStartFollowUp(second, OPEN, null), true);
+
+for (const [why, fields] of [
+  ["needs a clearer question", { status: "waiting", phase: "plan_validation", outcome: "clarification_required" }],
+  ["has no answer", { outcome: "unanswerable" }],
+  ["failed", { status: "failed", outcome: "failed" }],
+  ["was cancelled", { status: "cancelled", outcome: "cancelled" }],
+  ["is still being answered", { status: "active", outcome: null }],
+  ["waits for approval", { status: "waiting", phase: "approval", outcome: "plan_ready" }],
+]) {
+  check(
+    `a follow-up that ${why} is replaced by the next question`,
+    followedAnswer({ ...second, ...fields }, OPEN, linkedAt("run-2")),
+    firstAnswer,
+  );
+  check(
+    `in a longer thread too, if it ${why}`,
+    followedAnswer({ ...third, ...fields }, OPEN, linkedAt("run-3")),
+    secondAnswer,
+  );
+  check(`but not without the link, if it ${why}`, followedAnswer({ ...second, ...fields }, OPEN, null), null);
+  check(
+    `a first question that ${why} has nothing to follow`,
+    followedAnswer({ ...first, ...fields }, OPEN, linkedAt("run-1")),
+    null,
+  );
+  check(`and no button, if it ${why}`, canStartFollowUp({ ...first, ...fields }, OPEN, null), false);
+  check(`a run that ${why} has no answer`, hasAnswer({ ...first, ...fields }), false);
+}
+
+const onOrders = { artifactId: BOOK, worksheetName: "Orders" };
+check("on another worksheet, the link is off", followedAnswer(second, onOrders, linkedAt("run-2")), null);
+check("but the user can make it there", canStartFollowUp(second, onOrders, linkedAt("run-2")), true);
+check(
+  "and then it counts for that worksheet",
+  followedAnswer(second, onOrders, linkedAt("run-2", "Orders")),
+  secondAnswer,
+);
+check("back on the first worksheet, that one is off", followedAnswer(second, OPEN, linkedAt("run-2", "Orders")), null);
+check(
+  "a worksheet with a new name is another worksheet",
+  followedAnswer(first, { artifactId: BOOK, worksheetName: "Sales 2025" }, linkedAt("run-1")),
+  null,
+);
+
+const anotherBook = { artifactId: "another-workbook", worksheetName: "Sales" };
+check("another workbook is open, so there is no link", followedAnswer(first, anotherBook, linkedAt("run-1")), null);
+check("and no button", canStartFollowUp(first, anotherBook, null), false);
+const nothingOpen = { artifactId: null, worksheetName: null };
+check("nothing is open", followedAnswer(second, nothingOpen, linkedAt("run-2", null)), null);
+check(
+  "a run without a workbook is never followed",
+  followedAnswer({ ...second, active_artifact_id: null }, nothingOpen, linkedAt("run-2", null)),
+  null,
+);
+check("no run on the screen", followedAnswer(null, OPEN, linkedAt("run-1")), null);
+check("so no button", canStartFollowUp(null, OPEN, null), false);
+
+const fromAnOlderBackend = { ...first };
+delete fromAnOlderBackend.follows_run_id;
+delete fromAnOlderBackend.earlier_prompts;
+check("a run from an older backend is a new question", followedAnswer(fromAnOlderBackend, OPEN, null), null);
+check("it has no earlier questions", earlierQuestions(fromAnOlderBackend), []);
+check("and no line above it", followUpLine(fromAnOlderBackend), null);
+check("its answer can still be followed", followedAnswer(fromAnOlderBackend, OPEN, linkedAt("run-1")), firstAnswer);
+check(
+  "without an answer, it has nothing to fall back on",
+  followedAnswer({ ...fromAnOlderBackend, status: "failed", outcome: "failed" }, OPEN, linkedAt("run-1")),
+  null,
+);
+
+check("a new question has no line above it", followUpLine(first), null);
+check("a follow-up says what it builds on", followUpLine(second), "Follow-up to: Compare sales by region");
+check(
+  "a longer thread, oldest first",
+  followUpLine(third),
+  "Follow-up to: Compare sales by region → now only North",
+);
+
 if (failed > 0) {
   console.error(`\n${failed} check(s) failed`);
   process.exit(1);
 }
-console.log("\nThe panel says what happened, and offers questions that fit the sheet.");
+console.log(
+  "\nThe panel says what happened, offers questions that fit the sheet, and knows which answer a follow-up builds on.",
+);

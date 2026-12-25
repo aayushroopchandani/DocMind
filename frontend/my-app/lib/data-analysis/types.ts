@@ -94,6 +94,11 @@ export interface AnalystRequestContext {
   activeArtifactType: ArtifactType | null;
   spreadsheet: AnalystContext | null;
   pdf: PdfAnalystContext | null;
+  /**
+   * The run whose answer this question builds on, for a follow-up question such as
+   * "now only North". `null` for a new question (P23 in docs/known-problems.md).
+   */
+  followsRunId: string | null;
 }
 
 export interface WorkspaceState {

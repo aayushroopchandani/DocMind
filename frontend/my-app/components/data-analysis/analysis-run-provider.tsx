@@ -69,7 +69,8 @@ interface AnalysisRunsValue {
   history: AnalysisRun[];
   submitting: boolean;
   historyLoading: boolean;
-  submit: (request: AnalystRequestContext) => Promise<boolean>;
+  /** Start a run for a question. Returns it, or `null` if it couldn't be started. */
+  submit: (request: AnalystRequestContext) => Promise<AnalysisRun | null>;
   approvePlan: () => Promise<void>;
   rejectPlan: (reason?: "wrong_dataset" | "wrong_operation" | "wrong_target" | "too_destructive" | "other") => Promise<void>;
   pause: () => Promise<void>;
@@ -396,10 +397,14 @@ export function AnalysisRunProvider({ children }: { children: ReactNode }) {
     const artifact = activeArtifact(state);
     if (!artifact || !request.activeArtifactId) {
       toast.error("Open a spreadsheet or PDF before starting an analysis run.");
-      return false;
+      return null;
     }
     setSubmitting(true);
     try {
+      // Only a follow-up question names an answer. A new question is sent as before.
+      const followUp = request.followsRunId
+        ? { follows_run_id: request.followsRunId }
+        : {};
       let body: Record<string, unknown>;
       if (artifact.type === "spreadsheet") {
         const captured = await captureWorkbookContext({
@@ -434,6 +439,7 @@ export function AnalysisRunProvider({ children }: { children: ReactNode }) {
           spreadsheet_context: captured.context,
           selected_document_ids: [],
           client_capabilities: { sse: true, workbook_engine: "univer", workbook_engine_version: "0.25.1" },
+          ...followUp,
         };
       } else if (artifact.type === "pdf") {
         const pdf = await preparePdf(artifact.id);
@@ -456,6 +462,7 @@ export function AnalysisRunProvider({ children }: { children: ReactNode }) {
           },
           selected_document_ids: [pdf.documentId],
           client_capabilities: { sse: true },
+          ...followUp,
         };
       } else {
         throw new Error("This artifact type is not supported by the analysis pipeline yet.");
@@ -464,10 +471,10 @@ export function AnalysisRunProvider({ children }: { children: ReactNode }) {
       const response = await createAnalysisRun(body, crypto.randomUUID());
       await openRun(response.run);
       await refreshHistory();
-      return true;
+      return response.run;
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "The analysis run could not be created.");
-      return false;
+      return null;
     } finally {
       setSubmitting(false);
     }

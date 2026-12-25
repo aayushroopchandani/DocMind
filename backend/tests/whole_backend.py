@@ -9,6 +9,7 @@ files stay in memory.
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import os
 import re
@@ -170,14 +171,27 @@ class Question:
     upload_first: bool = False
     # Press the Approve button if the plan has to wait for it.
     approve: bool = False
+    # The name of an earlier question about the same workbook. This one is asked as a
+    # follow-up to its answer. Any other text is sent as it is, as the id of a run.
+    follows: str | None = None
+    # More to read once the answer is there, such as "/execution/rows?limit=5".
+    also_read: Sequence[str] = ()
+    # Who asks, and in which workspace.
+    user: str = "user-1"
+    workspace_id: str = "workspace-1"
 
 
 def ask_the_backend(
     questions: Mapping[str, Question],
     reply: Reply,
+    *,
+    sent: list[dict[str, Any]] | None = None,
     **settings: str,
 ) -> dict[str, dict[str, Any]]:
-    """Ask the questions, two at a time; return each run and its result."""
+    """Ask the questions, two at a time; return each run and its result.
+
+    `sent` gets every request that reached the AI, whole, in the order they came.
+    """
 
     address = temporary_mongodb_uri()
     database = f"docmind_whole_backend_test_{uuid4().hex}"
@@ -188,7 +202,23 @@ def ask_the_backend(
     ):
         # A file, because a big sheet doesn't fit in a setting.
         questions_file = Path(folder, "questions.json")
-        questions_file.write_text(json.dumps([asdict(q) for q in questions.values()]))
+        names = list(questions)
+        questions_file.write_text(
+            json.dumps(
+                [
+                    # The other process knows a question by its place in the list.
+                    {
+                        **asdict(question),
+                        "follows": (
+                            str(names.index(question.follows))
+                            if question.follows in names
+                            else question.follows
+                        ),
+                    }
+                    for question in questions.values()
+                ]
+            )
+        )
         try:
             answers = run_apart(
                 _answer_questions,
@@ -207,6 +237,8 @@ def ask_the_backend(
             )
         finally:
             client.drop_database(database)
+            if sent is not None:
+                sent.extend(models.requests)
     return dict(zip(questions, answers, strict=True))
 
 
@@ -223,6 +255,13 @@ def rows_of(answer: dict[str, Any]) -> list[list[Any]]:
         )
     preview = answer["result"]["preview"]
     return [[row[key] for key in preview["columns"]] for row in preview["rows"]]
+
+
+def read_of(answer: dict[str, Any], address: str) -> tuple[int, dict[str, str], bytes]:
+    """Return what came back for one of a question's `also_read` addresses."""
+
+    came = answer["read"][address]
+    return came["status"], came["headers"], base64.b64decode(came["content"])
 
 
 def notes_of(answer: dict[str, Any]) -> dict[str, str]:
@@ -310,10 +349,13 @@ def _request_from_the_page(
     workbook: str,
     snapshot: WorkbookRangeSnapshot,
     uploaded_version: str | None,
+    follows_run_id: str | None = None,
 ) -> dict[str, Any]:
     return {
+        # The page only sends this for a follow-up question.
+        **({"follows_run_id": follows_run_id} if follows_run_id else {}),
         "request_version": "1",
-        "workspace_id": "workspace-1",
+        "workspace_id": question.workspace_id,
         "mode": question.mode,
         "privacy_mode": "standard",
         "prompt": question.text,
@@ -377,12 +419,38 @@ def _answer_questions() -> None:
 
         def ask(workbook: str) -> None:
             for number in by_workbook[workbook]:
-                answers[number] = _answer(page, questions[number], workbook)
+                question = questions[number]
+                follows_run_id = question.follows
+                if follows_run_id and follows_run_id.isdecimal():
+                    follows_run_id = answers[int(follows_run_id)]["run"]["run_id"]
+                answers[number] = _answer(
+                    _PageOf(page, question.user),
+                    question,
+                    workbook,
+                    follows_run_id=follows_run_id,
+                )
 
         # Going through the results also raises what went wrong in a thread.
         for _ in pool.map(ask, by_workbook):
             pass
     print(json.dumps([answers[number] for number in range(len(questions))]))
+
+
+class _PageOf:
+    """The page of one user: every request says who is signed in."""
+
+    def __init__(self, page: Any, user: str) -> None:
+        self._page = page
+        self._user = user
+
+    def get(self, address: str, **more: Any) -> Any:
+        return self._page.get(address, **self._signed_in(more))
+
+    def post(self, address: str, **more: Any) -> Any:
+        return self._page.post(address, **self._signed_in(more))
+
+    def _signed_in(self, more: dict[str, Any]) -> dict[str, Any]:
+        return {**more, "headers": {**more.get("headers", {}), "x-user-id": self._user}}
 
 
 def _upload_from_the_page(
@@ -398,7 +466,7 @@ def _upload_from_the_page(
         "/analysis/artifacts",
         headers={"idempotency-key": f"snapshot-{snapshot_hash}"},
         data={
-            "workspace_id": "workspace-1",
+            "workspace_id": question.workspace_id,
             "artifact_id": workbook,
             "artifact_type": "spreadsheet",
             "artifact_name": "Sales 2025",
@@ -418,7 +486,13 @@ def _upload_from_the_page(
     )
 
 
-def _answer(page: Any, question: Question, workbook: str) -> dict[str, Any]:
+def _answer(
+    page: Any,
+    question: Question,
+    workbook: str,
+    *,
+    follows_run_id: str | None = None,
+) -> dict[str, Any]:
     snapshot = snapshot_from_the_page(question)
     uploaded_version = None
     if question.upload_first:
@@ -428,7 +502,13 @@ def _answer(page: Any, question: Question, workbook: str) -> dict[str, Any]:
         uploaded_version = uploaded.json()["version_id"]
     created = page.post(
         "/analysis/runs",
-        json=_request_from_the_page(question, workbook, snapshot, uploaded_version),
+        json=_request_from_the_page(
+            question,
+            workbook,
+            snapshot,
+            uploaded_version,
+            follows_run_id,
+        ),
         headers={"idempotency-key": str(uuid4())},
     )
     if created.is_error:
@@ -466,6 +546,20 @@ def _answer(page: Any, question: Question, workbook: str) -> dict[str, Any]:
         "result": page.get(f"{address}/execution/preview").json(),
         # The page asks for the chart on its own, after the table.
         "chart": page.get(f"{address}/execution/chart").json(),
+        "read": {
+            more: _what_came(page.get(f"{address}{more}"))
+            for more in question.also_read
+        },
+    }
+
+
+def _what_came(response: Any) -> dict[str, Any]:
+    """Return a reply so that it fits in JSON. A file can be anything."""
+
+    return {
+        "status": response.status_code,
+        "headers": dict(response.headers),
+        "content": base64.b64encode(response.content).decode("ascii"),
     }
 
 

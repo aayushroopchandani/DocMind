@@ -2,11 +2,21 @@
 
 import { useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
-import { PanelRightClose, ShieldCheck, Sparkles } from "lucide-react";
+import { CornerDownRight, PanelRightClose, ShieldCheck, Sparkles } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import type { AnalysisPrivacyMode, AnalystMode } from "@/lib/data-analysis/types";
+import {
+  canStartFollowUp,
+  followedAnswer,
+  type FollowUpLink,
+  type OpenSheet,
+} from "@/lib/data-analysis/follow-up";
+import type {
+  AnalysisPrivacyMode,
+  AnalystMode,
+  AnalystRequestContext,
+} from "@/lib/data-analysis/types";
 import { useSheetSuggestions } from "@/lib/data-analysis/use-sheet-suggestions";
 import { activeArtifact } from "@/lib/data-analysis/workspace-state";
 import { AnalystComposer } from "@/components/data-analysis/analyst/analyst-composer";
@@ -92,9 +102,49 @@ export function AiAnalystPanel({ onCollapse }: AiAnalystPanelProps) {
     questionRef.current?.focus();
   };
 
-  const activeType = activeArtifact(state)?.type;
+  const artifact = activeArtifact(state);
+  const activeType = artifact?.type;
   const surface =
     activeType === "pdf" || activeType === "spreadsheet" ? activeType : "none";
+
+  // A follow-up question builds on an answer (P23 in docs/known-problems.md). The
+  // user starts it under an answer, and can drop it above the question box. It
+  // also goes off when they open another worksheet or another answer.
+  const [followUpLink, setFollowUpLink] = useState<FollowUpLink | null>(null);
+  const shownRun = runs.activeRun;
+  const openSheet: OpenSheet = {
+    artifactId: artifact?.id ?? null,
+    worksheetName: state.analystContext.worksheetName,
+  };
+  const followUp = followedAnswer(shownRun, openSheet, followUpLink);
+  const startFollowUp = () => {
+    if (!shownRun) return;
+    setFollowUpLink({
+      runId: shownRun.run_id,
+      worksheetName: openSheet.worksheetName,
+    });
+    questionRef.current?.focus();
+  };
+  const dropFollowUp = () => {
+    setFollowUpLink(null);
+    questionRef.current?.focus();
+  };
+  const send = async (request: AnalystRequestContext) => {
+    const run = await runs.submit(request);
+    if (run) {
+      // The answer to a follow-up question goes on with the thread. Any other
+      // question starts without a link.
+      setFollowUpLink(
+        request.followsRunId
+          ? {
+              runId: run.run_id,
+              worksheetName: request.spreadsheet?.worksheetName ?? null,
+            }
+          : null,
+      );
+    }
+    return run;
+  };
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -231,6 +281,8 @@ export function AiAnalystPanel({ onCollapse }: AiAnalystPanelProps) {
             <ResultPreviewTable
               preview={runs.executionPreview}
               schema={runs.execution?.result_columns}
+              runId={runs.activeRun?.run_id}
+              question={runs.activeRun?.prompt}
             />
           ) : null}
           {/* Only under its own table. The chart of another result is worse than none. */}
@@ -238,15 +290,24 @@ export function AiAnalystPanel({ onCollapse }: AiAnalystPanelProps) {
           runs.executionChart?.content_hash === runs.executionPreview.content_hash ? (
             <ResultChartCard answer={runs.executionChart} />
           ) : null}
+          {canStartFollowUp(shownRun, openSheet, followUpLink) ? (
+            <div>
+              <Button size="xs" variant="outline" onClick={startFollowUp}>
+                <CornerDownRight data-icon="inline-start" /> Ask a follow-up
+              </Button>
+            </div>
+          ) : null}
         </div>
       </ScrollArea>
 
       <AnalystComposer
         draft={draft}
         onDraftChange={setDraft}
-        onSubmit={runs.submit}
+        onSubmit={send}
         pending={runs.submitting}
         textareaRef={questionRef}
+        followUp={followUp}
+        onDropFollowUp={dropFollowUp}
       />
     </div>
   );

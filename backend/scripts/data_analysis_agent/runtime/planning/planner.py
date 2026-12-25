@@ -20,6 +20,7 @@ from ...ai_service import (
     AIServiceError,
     ask_model,
 )
+from ..follow_up import for_a_follow_up
 from ..models.plans import PLANNER_PROMPT_VERSION, PlanProposal
 from ..models.runs import StageTokenUsage, TokenUsage
 from ..observability import measure_llm_call
@@ -141,6 +142,24 @@ Otherwise return one JSON object with exactly: intent, assumptions, steps,
 write_intents, expected_artifacts, chart. Do not include plan IDs, user IDs, versions,
 approval decisions, diagnostics, hashes, or timestamps; the trusted backend supplies
 those fields."""
+
+# Only a follow-up question gets this, after the instructions above. Any other question
+# is sent with exactly the instructions that it had before (P23).
+PLANNER_FOLLOW_UP_PROMPT = """planning_context.prompt holds a follow-up question and the
+earlier questions that it follows, in the order in which they were asked. Plan the
+answer to the follow-up question. Read it as a change to the earlier questions: keep
+what they asked for, such as the numbers, the groups, the filters and the chart, unless
+the follow-up question changes it. After "Compare sales by region", the follow-up
+question "now only North" asks for the sales of North only, and "by month instead" asks
+for the sales by month. When the follow-up question is complete on its own and about
+something else, plan only that. The plan always starts from the supplied datasets
+again, never from an earlier answer."""
+
+
+def planner_instructions(question: str) -> str:
+    """Return the planner's instructions for this question."""
+
+    return PLANNER_SYSTEM_PROMPT + for_a_follow_up(question, PLANNER_FOLLOW_UP_PROMPT)
 
 _SCHEMA_PROMPT_OMISSIONS = frozenset(
     {
@@ -304,7 +323,7 @@ class TypedAnalysisPlanner:
         }
         return await self._invoke(
             [
-                SystemMessage(content=PLANNER_SYSTEM_PROMPT),
+                SystemMessage(content=planner_instructions(context.prompt)),
                 HumanMessage(content=json.dumps(payload, ensure_ascii=False)),
             ],
             context=context,
@@ -341,7 +360,7 @@ class TypedAnalysisPlanner:
         }
         return await self._invoke(
             [
-                SystemMessage(content=PLANNER_SYSTEM_PROMPT),
+                SystemMessage(content=planner_instructions(context.prompt)),
                 HumanMessage(content=json.dumps(payload, ensure_ascii=False)),
             ],
             context=context,

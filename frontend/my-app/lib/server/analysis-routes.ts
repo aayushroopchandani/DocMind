@@ -90,6 +90,11 @@ export const ANALYSIS_RUN_ROUTES: readonly AnalysisRunRoute[] = [
   { method: "GET", segments: ["execution", "preview"], kind: "json" },
   // The chart under the result table (P22).
   { method: "GET", segments: ["execution", "chart"], kind: "json" },
+  // Every row of the result, for the table that the user opens and for a file
+  // (P23). `offset`, `limit` and `format` are checked by the backend.
+  { method: "GET", segments: ["execution", "rows"], kind: "json", forwardQuery: true },
+  // A file is passed on byte for byte. Read as text, an Excel file would break.
+  { method: "GET", segments: ["execution", "download"], kind: "binary", forwardQuery: true },
 
   // Workbook patch lifecycle (Phase 9.11–9.12). These answer 503 until the
   // deployment sets ANALYSIS_WORKBOOK_PATCHES_READY, but the transport is the
