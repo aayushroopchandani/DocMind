@@ -632,10 +632,29 @@ and the frontend has no chart library.
 Draw each chart from the finished result table, so no new calculation is needed.
 That takes:
 
-1. a chart library in the frontend (Recharts fits the existing shadcn setup)
+1. Recharts in the frontend, through shadcn's chart component
+   (`npx shadcn@latest add chart`)
 2. a backend route that returns up to 500 points, the limit already set in
    [`settings.py:263`](../backend/config/settings.py#L263)
 3. a chart card under the result table, with bar and line first
+4. real chart colors in [`globals.css:77`](../frontend/my-app/app/globals.css#L77).
+   All five are shades of grey now, so lines in one chart are hard to tell apart.
+
+**Why Recharts** (compared on 25 December 2026): shadcn's chart component is built
+on it and comes in the style this page uses (`base-nova`), with tooltips and dark
+mode. It supports React 19, is free (MIT), and 500 points is easy for it. ECharts has
+more chart types but would need its own styling. Univer's charts inside the sheet
+seem to be part of its paid Pro version.
+
+**Order of chart types:**
+
+1. Bar and line.
+2. Pie, which the plan format doesn't have yet, then area and scatter.
+3. Histogram, which is a bar chart once the groups are counted.
+4. Box plot and heatmap. Recharts has neither ready-made, so ECharts could be added
+   just for those.
+5. Clusters, confusion matrix and correlation matrix. The design needs Python for
+   these, and the agent can't run Python yet.
 
 ### P23. The full result
 
