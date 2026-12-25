@@ -2,10 +2,12 @@
 
     GET .../execution           what ran, how much it moved, and how it ended
     GET .../execution/preview   the bounded result sample
+    GET .../execution/chart     the chart under it, from the full result
 
 The split is deliberate. The first route answers from MongoDB alone, so a client
-watching a run can poll it without touching blob storage. Only the second spends
-a download, and only on a result that has actually published.
+watching a run can poll it without touching blob storage. Only the other two spend
+a download, and only on a result that has actually published. The chart has a route
+of its own, so that a problem with it can never cost the table.
 
 Nothing here exposes how an execution is addressed internally. The execution key
 is a deterministic content hash used for idempotency and cache lookup; the
@@ -23,12 +25,17 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response, status
 from pydantic import BaseModel, ConfigDict
 
+from apis.analysis_plans import AnalysisPlanAPIService, get_analysis_planning_service
 from apis.analysis_runs import (
     AnalysisRunAPIService,
     AnalysisRunView,
     get_analysis_run_service,
 )
 from apis.deps import current_user_id, verify_internal_secret
+from scripts.data_analysis_agent.runtime.execution.results.charts import (
+    ChartAnswer,
+    ResultChart,
+)
 from scripts.data_analysis_agent.runtime.execution.results.previews import (
     ResultPreview,
 )
@@ -41,10 +48,14 @@ from scripts.data_analysis_agent.runtime.models.executions import (
     ExecutionStatus,
     StageStatus,
 )
-from scripts.data_analysis_agent.runtime.models.plans import PlanColumn
+from scripts.data_analysis_agent.runtime.models.plans import AnalysisPlan, PlanColumn
+from scripts.data_analysis_agent.runtime.models.runs import AnalysisRunStatus
 from scripts.data_analysis_agent.runtime.repositories.executions import (
     ExecutionNotFoundError,
     ExecutionRepositoryError,
+)
+from scripts.data_analysis_agent.runtime.repositories.plans import (
+    AnalysisPlanRepositoryError,
 )
 from scripts.data_analysis_agent.runtime.repositories.runs import (
     AnalysisRunNotFoundError,
@@ -85,6 +96,17 @@ class AnalysisExecutionAPIService(Protocol):
         run_id: str,
         execution_id: str | None = None,
     ) -> tuple[AnalysisExecution, ResultPreview]: ...
+
+    async def read_chart(
+        self,
+        *,
+        user_id: str,
+        run_id: str,
+        execution_id: str | None = None,
+        plan: AnalysisPlan | None,
+        question: str,
+        mixed_units: bool = False,
+    ) -> tuple[AnalysisExecution, ChartAnswer]: ...
 
 
 def get_analysis_execution_service(request: Request) -> AnalysisExecutionAPIService:
@@ -194,6 +216,19 @@ class ExecutionPreviewResponse(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
 
+class ExecutionChartResponse(BaseModel):
+    """The chart under the result table, bound to the result it was drawn from."""
+
+    execution_id: str
+    content_hash: str | None
+    #: None if this answer has no chart.
+    chart: ResultChart | None
+    #: Why not, if the user should hear it: "Pie charts aren't available yet."
+    reason: str | None
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
 def _execution_error(error: Exception) -> None:
     if isinstance(error, (ExecutionNotFoundError, AnalysisRunNotFoundError)):
         raise HTTPException(
@@ -296,8 +331,68 @@ async def get_run_execution_preview(
     )
 
 
+@router.get(
+    "/{run_id}/execution/chart",
+    response_model=ExecutionChartResponse,
+)
+async def get_run_execution_chart(
+    run_id: UUID,
+    response: Response,
+    trace_id: TraceId = None,
+    user_id: str = Depends(current_user_id),
+    _: None = Depends(verify_internal_secret),
+    runs: AnalysisRunAPIService = Depends(get_analysis_run_service),
+    planning: AnalysisPlanAPIService = Depends(get_analysis_planning_service),
+    executions: AnalysisExecutionAPIService = Depends(
+        get_analysis_execution_service
+    ),
+) -> ExecutionChartResponse:
+    """Return the chart that this run's own plan chose, with all of its points."""
+
+    response.headers["Cache-Control"] = "no-store"
+    if trace_id:
+        response.headers["X-Request-ID"] = trace_id
+    try:
+        run = await _authorized_run(run_id=run_id, user_id=user_id, runs=runs)
+        plan = None
+        # The run's notes say if a column mixes currencies, and they are only complete
+        # once the run has finished. A result can be there a moment earlier. Until
+        # then there is no chart, rather than one that has to be taken back.
+        if run.status is AnalysisRunStatus.SUCCEEDED:
+            try:
+                plan = await planning.get_current_plan(
+                    user_id=user_id,
+                    run_id=str(run_id),
+                )
+            except AnalysisPlanRepositoryError:
+                # Without its plan, an answer only has no chart.
+                plan = None
+        execution, answer = await executions.read_chart(
+            user_id=user_id,
+            run_id=str(run_id),
+            execution_id=run.current_execution_id,
+            plan=plan,
+            question=run.prompt,
+            # "€200" and "$100" count as 200 and 100. The sentence is left out
+            # then as well.
+            mixed_units=any(
+                note.code == "mixed_units" for note in run.warnings_summary
+            ),
+        )
+    except Exception as error:  # narrowed by _execution_error
+        _execution_error(error)
+        raise  # pragma: no cover - _execution_error always raises
+    return ExecutionChartResponse(
+        execution_id=execution.execution_id,
+        content_hash=execution.result_content_hash,
+        chart=answer.chart,
+        reason=answer.reason,
+    )
+
+
 __all__ = [
     "AnalysisExecutionAPIService",
+    "ExecutionChartResponse",
     "ExecutionPreviewResponse",
     "ExecutionResponse",
     "ExecutionStageView",

@@ -23,18 +23,46 @@ slower and a second place for the ownership rule to drift.
 
 from __future__ import annotations
 
+import logging
+
 from pydantic import ValidationError
 
+from ..execution.results.charts import (
+    MAX_LINE_POINTS,
+    MAX_ROWS_READ,
+    ChartAnswer,
+    design_chart,
+    draw_chart,
+)
 from ..execution.results.previews import ResultPreview
 from ..execution.results.reader import (
     ExecutionPreviewReader,
+    ExecutionResultReader,
     ResultUnavailableError,
 )
 from ..models.executions import AnalysisExecution, ExecutionStatus
+from ..models.plans import AnalysisPlan
 from ..repositories.executions import (
     ExecutionNotFoundError,
     ExecutionRepository,
 )
+
+
+logger = logging.getLogger(__name__)
+
+
+def _knows_charts(plan: AnalysisPlan) -> bool:
+    """Return whether the planner could choose a chart when it made this plan.
+
+    It can since version 2.8 of its instructions. An older answer has no chart, and
+    nothing was left out of it, so it gets no line that says why.
+    """
+
+    try:
+        major, minor = (int(part) for part in plan.prompt_version.split(".")[:2])
+    except ValueError:
+        return False
+    return (major, minor) >= (2, 8)
 
 
 class ExecutionReadService:
@@ -45,9 +73,13 @@ class ExecutionReadService:
         *,
         repository: ExecutionRepository,
         preview_reader: ExecutionPreviewReader | None = None,
+        result_reader: ExecutionResultReader | None = None,
+        max_chart_points: int = MAX_LINE_POINTS,
     ) -> None:
         self._repository = repository
         self._preview_reader = preview_reader
+        self._result_reader = result_reader
+        self._max_chart_points = max_chart_points
 
     @property
     def previews_available(self) -> bool:
@@ -130,6 +162,73 @@ class ExecutionReadService:
                 "the stored preview does not satisfy the preview contract"
             ) from error
         return execution, preview
+
+    async def read_chart(
+        self,
+        *,
+        user_id: str,
+        run_id: str,
+        execution_id: str | None = None,
+        plan: AnalysisPlan | None,
+        question: str,
+        mixed_units: bool = False,
+    ) -> tuple[AnalysisExecution, ChartAnswer]:
+        """Return the chart under this run's result, filled from the full result.
+
+        The plan comes from the caller, and it is the plan of this run. An equal
+        calculation is reused, and its record names the plan of the first question
+        that needed it. That one may have asked for bars where this one wants a line.
+
+        Whatever is wrong with a chart, the table and its sentence stay: they are
+        read on their own, and a mistake here only means that there is no chart.
+        """
+
+        execution = await self.get_for_run(
+            user_id=user_id,
+            run_id=run_id,
+            execution_id=execution_id,
+        )
+        if self._result_reader is None:
+            raise ResultUnavailableError(
+                "this deployment does not have result storage configured"
+            )
+        if execution.status is not ExecutionStatus.SUCCEEDED:
+            raise ResultUnavailableError(
+                "this execution has not published a result"
+            )
+        if plan is None or not _knows_charts(plan):
+            return execution, ChartAnswer()
+        try:
+            design = design_chart(
+                choice=plan.chart,
+                question=question,
+                columns=execution.result_columns,
+                steps=plan.steps,
+                mixed_units=mixed_units,
+            )
+            if isinstance(design, ChartAnswer):
+                return execution, design
+            if execution.metrics.output_rows > MAX_ROWS_READ:
+                reason = "No chart, because the result has too many rows."
+                return execution, ChartAnswer(
+                    reason=reason if design.asked_for else None
+                )
+            result = await self._result_reader.read(execution)
+            return execution, draw_chart(
+                design,
+                result.rows,
+                result.columns,
+                max_points=self._max_chart_points,
+            )
+        except ResultUnavailableError:
+            raise
+        except Exception as error:
+            # Only the type: the message can hold a value from the table.
+            logger.warning(
+                "No chart for a result. error_code=%s",
+                type(error).__name__,
+            )
+            return execution, ChartAnswer()
 
 
 __all__ = ["ExecutionReadService"]

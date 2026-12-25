@@ -325,6 +325,8 @@ def build_analysis_runtime(
     execution_reader = ExecutionReadService(
         repository=execution_repository,
         preview_reader=result_reader,
+        result_reader=result_reader,
+        max_chart_points=active_settings.analysis_max_chart_cardinality,
     )
     worker = DurableAnalysisWorker(
         state_machine=state_machine,

@@ -75,7 +75,8 @@ class Phase91CapabilityTests(unittest.TestCase):
         self.assertEqual(capabilities.capability_profile, CAPABILITY_PROFILE)
         self.assertTrue(capabilities.native_execution)
         self.assertFalse(capabilities.python_execution)
-        self.assertFalse(capabilities.charts)
+        # Bars and lines under the result table, since P22. The planner reads this.
+        self.assertTrue(capabilities.charts)
         self.assertFalse(capabilities.machine_learning)
         self.assertFalse(capabilities.native_execution_ready)
         self.assertEqual(capabilities.supported_plan_schema_versions, ("2.0",))

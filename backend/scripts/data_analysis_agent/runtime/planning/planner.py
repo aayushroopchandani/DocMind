@@ -32,10 +32,10 @@ strict, typed plan proposal, never executable code or prose. Use only the suppli
 dataset aliases and stable column keys. Do not invent row counts that are unknown
 until execution. Keep simple filters, sorting, top rows, selection, renaming,
 missing-value fills, deduplication, aggregation, joins, pivoting and unpivoting on the
-native executor. This capability profile does not provide Python, charts, images,
-written answers, machine learning, statistical tests, or arbitrary formulas. Never
-propose those operations; explain their unavailability only when the requested work
-cannot be represented by the supplied output contract.
+native executor. This capability profile does not provide Python, images, written
+answers, machine learning, statistical tests, or arbitrary formulas. Never propose
+those operations; explain their unavailability only when the requested work cannot be
+represented by the supplied output contract.
 
 Plan Schema 2.0 has no free-form executable expressions. Build filter predicates and
 derived columns only from the closed expression AST in the output contract. Use
@@ -62,10 +62,7 @@ because its result size is not known before execution, and rows_scanned must be 
 least the known input row count. Copy existing source column keys exactly. Every new
 column key, step ID, and alias must be a snake_case identifier containing only ASCII
 letters, digits, and underscores; keep human-readable text in labels and titles.
-Tabular steps must declare the exact non-empty output schema. Visualization steps
-produce artifacts, so their expected_schema should be empty.
-Use the dedicated confusion_matrix chart type for classification evaluation; it is a
-Python visualization, not a generic heatmap.
+Every step must declare the exact non-empty output schema.
 Use the fewest steps needed for the request. Do not add redundant filters, pivots, or
 renames when one typed operation already expresses the intent.
 Use generate_dataset only when the user explicitly requests synthetic, random, mock,
@@ -84,8 +81,20 @@ to the current table, unless the user explicitly gives an exact output range.
 The user's question is planning_context.prompt. The requirements are only an automatic
 guess at what it means, and they can name columns that do not exist. Decide from the
 question and the real columns. The question may use another word for a column, such as
-revenue for "Sales". When it asks for a chart, a summary or a formula, return the table
-with the numbers behind it.
+revenue for "Sales". When it asks for a summary or a formula, return the table with the
+numbers behind it.
+
+The answer is always a table, and the page can draw a chart under it from that table.
+You only choose the chart, in the chart field: {"type": "bar" or "line", "x": the
+column along the bottom, "y": the number columns to draw, "series": a column that
+splits the rows into several lines or groups of bars, or null}. Use column keys of the
+last step's expected_schema. Never add a step, a write intent or an expected artifact
+for a chart, and don't mention it in assumptions. Choose line for numbers over time,
+such as sales per month, and bar to compare groups, such as sales by region. Draw
+numbers together only when they have the same unit, and at most five of them. Set
+chart to null when the answer is one number or a list of rows, and when the question
+says that it wants no chart. When the question asks for another type of chart, such as
+a pie, write that type: the user is told that it isn't available yet.
 
 A question about an amount in one part of the data, such as the sales in one region,
 asks for the total and not for the rows behind it. List rows only when the question
@@ -128,10 +137,10 @@ from their data. Use no column keys or aliases in it.
 An empty table is an answer too. When the statistics show that no row will match, such
 as a search for missing values in columns that have none, return the plan anyway.
 
-Otherwise return one JSON
-object with exactly: intent, assumptions, steps, write_intents, expected_artifacts.
-Do not include plan IDs, user IDs, versions, approval decisions, diagnostics, hashes,
-or timestamps; the trusted backend supplies those fields."""
+Otherwise return one JSON object with exactly: intent, assumptions, steps,
+write_intents, expected_artifacts, chart. Do not include plan IDs, user IDs, versions,
+approval decisions, diagnostics, hashes, or timestamps; the trusted backend supplies
+those fields."""
 
 _SCHEMA_PROMPT_OMISSIONS = frozenset(
     {
@@ -614,7 +623,7 @@ def _normalize_proposal_payload(value: object, context: PlanningContext) -> obje
 
     if not isinstance(value, dict):
         return value
-    output = dict(value)
+    output = _chart_only_in_its_field(value)
     output.pop("cannot_answer", None)
     steps = output.get("steps")
     if isinstance(steps, list):
@@ -644,6 +653,61 @@ def _normalize_proposal_payload(value: object, context: PlanningContext) -> obje
             for artifact in artifacts
         ]
     return _normalize_column_identifiers(output)
+
+
+_CHART_KINDS = frozenset(
+    {"chart", "generate_chart", "generate_visualization", "visualization", "plot"}
+)
+
+
+def _chart_only_in_its_field(reply: dict[str, object]) -> dict[str, object]:
+    """Move a chart that the model wrote as a step, a write or an artifact.
+
+    A chart is no calculation. As a step it would become the result, and the table
+    would be lost. So it only counts in the chart field, where a mistake in it can't
+    cost the answer (P22 in docs/known-problems.md).
+    """
+
+    output = dict(reply)
+
+    def is_chart(item: object, *names: str) -> bool:
+        if not isinstance(item, dict):
+            return False
+        kinds = (item.get(name) for name in names)
+        return any(isinstance(kind, str) and kind in _CHART_KINDS for kind in kinds)
+
+    steps = output.get("steps")
+    if isinstance(steps, list):
+        drawn = [step for step in steps if is_chart(step, "kind")]
+        read = {
+            alias
+            for step in steps
+            if isinstance(step, dict) and step not in drawn
+            for alias in (
+                step.get("input_alias"),
+                step.get("left_alias"),
+                step.get("right_alias"),
+            )
+        }
+        # A table that a later step reads has to stay, whatever it calls itself.
+        drawn = [step for step in drawn if step.get("output_alias") not in read]
+        output["steps"] = [step for step in steps if step not in drawn]
+        if drawn and output.get("chart") is None:
+            step = drawn[-1]
+            output["chart"] = {
+                "type": step.get("chart_type") or step.get("type"),
+                "x": step.get("x_column") or step.get("x"),
+                "y": step.get("y_columns") or step.get("y"),
+                "series": step.get("group_column") or step.get("series"),
+            }
+    for field, names in (
+        ("write_intents", ("artifact_kind",)),
+        ("expected_artifacts", ("kind",)),
+    ):
+        items = output.get(field)
+        if isinstance(items, list):
+            output[field] = [item for item in items if not is_chart(item, *names)]
+    return output
 
 
 def _normalize_step_payload(step: dict[str, object]) -> dict[str, object]:

@@ -12,6 +12,7 @@ import { activeArtifact } from "@/lib/data-analysis/workspace-state";
 import { AnalystComposer } from "@/components/data-analysis/analyst/analyst-composer";
 import { ExecutionProgressCard } from "@/components/data-analysis/analyst/execution-progress-card";
 import { ProposedActionCard } from "@/components/data-analysis/analyst/proposed-action-card";
+import { ResultChartCard } from "@/components/data-analysis/analyst/result-chart-card";
 import { ResultPreviewTable } from "@/components/data-analysis/analyst/result-preview-table";
 import { RunNotes } from "@/components/data-analysis/analyst/run-notes";
 import { RunStatusCard } from "@/components/data-analysis/analyst/run-status-card";
@@ -231,6 +232,11 @@ export function AiAnalystPanel({ onCollapse }: AiAnalystPanelProps) {
               preview={runs.executionPreview}
               schema={runs.execution?.result_columns}
             />
+          ) : null}
+          {/* Only under its own table. The chart of another result is worse than none. */}
+          {runs.executionPreview &&
+          runs.executionChart?.content_hash === runs.executionPreview.content_hash ? (
+            <ResultChartCard answer={runs.executionChart} />
           ) : null}
         </div>
       </ScrollArea>

@@ -537,7 +537,10 @@ calls the API it already knows; nothing in a patch names a function to invoke.
 
 Reserving rather than omitting is deliberate: a planner that proposes a chart
 gets an honest capability error instead of a confusing schema error, and the
-patch schema stays stable while the adapter catches up.
+patch schema stays stable while the adapter catches up. `attach_chart` is a chart
+placed inside the sheet. The chart under a result table in the analyst panel is a
+separate thing and is drawn today (see **Result charts** under
+[Data Analysis](#data-analysis-quantitative-layer)).
 
 **Cell hash (version `1.0`).** One algorithm, implemented twice — Python here
 and TypeScript in `frontend/my-app/lib/data-analysis/patch/cell-hash.ts` —
@@ -792,7 +795,7 @@ stateDiagram-v2
 | **Table semantic index** | LLM summaries + keywords embedded into Qdrant for dataset discovery |
 | **Hybrid retrieval subgraph** | LangGraph query generation over **text chunks + table summaries** (`normal` vs `broad` scope) |
 | **Durable analysis orchestration** | Frontend run creation → replayable SSE → Phase 1–7 evidence preparation → typed planning → deterministic validation → one bounded repair |
-| **Typed operation planning** | Strict plans cover native transforms, spreadsheet formulas, Python statistics/ML, visualization artifacts, workbook writes, and response composition |
+| **Typed operation planning** | Strict plans cover native transforms, spreadsheet formulas, Python statistics/ML, visualization artifacts, workbook writes, and response composition, plus a bar or line chart choice for the result |
 | **Selective HITL and recovery** | Risk-based plan approval, stale-workbook guards, pause/resume, immutable cancellation, linked retries, leases, and run history |
 | **Deterministic native execution** | Validated plans run on Polars in a bounded subprocess — no LLM, no arbitrary Python, no credentials, hard memory/time/output caps, and a reproducible content hash |
 | **Immutable result bundles** | Every result is validated against its declared schema and assertions, then published as rows + schema manifest + lineage + preview behind a fenced compare-and-set |
@@ -817,7 +820,7 @@ stateDiagram-v2
 | **Dataset catalogue** | Normalized tables in MongoDB + discovery summaries in Qdrant |
 | **Profiling & cleaning** | Schema / quality checks before compute |
 | **Statistics · anomalies · ML** | Typed Python/native plan steps with executor policy, package, resource, schema, and provenance validation |
-| **Visualization intent** | Typed chart plans can target normal frontend charts or Python-only analytical visuals; rendering begins in Phase 9 |
+| **Result charts** | When it helps, the analyst panel draws a bar or line chart under the result table (Recharts). The planner only picks the type and the columns, in a `chart` field of the plan it makes anyway; deterministic code checks that choice and takes every number from the full result (up to 500 points). A bad choice drops the chart and never the answer. Pie, area, scatter and the rest come later ([P45](docs/known-problems.md#p45-more-chart-types)) |
 | **Workbook safety boundary** | Phase 8 proposes guarded write intent and approval policy; no spreadsheet cell is mutated before Phase 9 execution and patch approval |
 | **Sample ingestion** | Bundled annual-report PDFs + `run_ingestion` for end-to-end table pipelines |
 
@@ -847,7 +850,7 @@ stateDiagram-v2
 | Layer | Technology | Purpose |
 | --- | --- | --- |
 | Frontend | Next.js 16, React 19, TypeScript | App router UI, BFF API routes, streaming client |
-| UI | Tailwind CSS 4, shadcn/ui, GSAP, react-pdf | Design system, motion, in-browser PDF viewing |
+| UI | Tailwind CSS 4, shadcn/ui, Recharts, GSAP, react-pdf | Design system, result charts, motion, in-browser PDF viewing |
 | Auth | Clerk | Session management, protected `/chat` routes |
 | Backend API | FastAPI, Uvicorn, Pydantic | REST + SSE endpoints |
 | Orchestration | LangChain + LangGraph | Research RAG pipelines + data-analysis agent subgraphs |
@@ -1037,6 +1040,7 @@ flowchart TB
 - **Purpose:** Durable quantitative planning over PDF tables, narrative evidence, and active spreadsheet ranges.
 - **Implemented through Phase 8:** Table extraction and Docling recovery; hybrid text/table retrieval; typed requirements; evidence assessment/completion; deterministic profiling and normalization; immutable artifacts and dataset handles; durable runs/events; replayable SSE; typed plan generation; server canonicalization; seven-layer validation; one bounded repair; selective HITL; pause/resume/cancel; linked recovery runs; privacy modes; token/version accounting; and frontend plan/history surfaces.
 - **Safety boundary:** Phase 8 persists a validated `plan_ready` result and guarded workbook write intent. Native/Python/frontend execution, exact result validation, generated charts, patch proposals, final patch approval, and workbook application are Phase 9.
+- **Result charts:** a finished result gets a bar or line chart under its table when that helps, served by `GET /analysis/runs/{run_id}/execution/chart`. The planner picks the type and columns; the numbers come from the full result. See [P22](docs/known-problems.md#p22-charts).
 - **Location:** `backend/scripts/data_analysis_agent/`.
 - **Phase 8 design:** [`backend/phase8plan.md`](backend/phase8plan.md).
 - **Deep dive:** [`docs/architecture/data-analysis-agent.md`](docs/architecture/data-analysis-agent.md).
@@ -1394,7 +1398,7 @@ Actively being built on top of the shipped table + retrieval layer (`scripts/dat
 - **Univer patch adapter (Phase 9.13)** — the browser half of workbook editing: apply a patch as one logical command, preview in a throwaway clone, and render the patch/conflict cards
 - **Research-agent tool loops** — broader multi-hop investigation across narrative + tabular evidence
 - **Stronger cross-document reasoning** — explicit compare / conflict / timeline synthesis modes
-- **Auto-generated charts & dashboards** — visualization planner + dashboard composer
+- **More chart types & dashboards** — bar and line charts are drawn under a result today; pie, area, scatter and the rest are next ([P45](docs/known-problems.md#p45-more-chart-types)), then a dashboard composer
 - Deeper statistics / anomaly / time-series analysis engines
 - Structure-based and whole-document quiz scopes (schemas already defined)
 - Evaluation harness for retrieval + summarization + analysis faithfulness

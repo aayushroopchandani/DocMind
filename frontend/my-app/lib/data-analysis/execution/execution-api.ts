@@ -15,6 +15,7 @@
 
 import { readOptionalJson } from "@/lib/data-analysis/api-client";
 import type {
+  ExecutionChartResponse,
   ExecutionPreviewResponse,
   ExecutionResponse,
 } from "@/lib/data-analysis/execution/execution-types";
@@ -65,4 +66,22 @@ export async function getRunExecutionPreview(
     response,
     NO_PUBLISHED_RESULT,
   );
+}
+
+/**
+ * Fetch the chart under this run's result, or `null` if there is no result.
+ *
+ * An answer without a chart is a value too: `chart` is `null` then, and `reason` says
+ * why if the user should hear it. The backend fills the chart from the full result.
+ * The sample above only has the first 20 rows, so a chart of it would stop there.
+ */
+export async function getRunExecutionChart(
+  runId: string,
+  options: { signal?: AbortSignal } = {},
+): Promise<ExecutionChartResponse | null> {
+  const response = await fetch(executionUrl(runId, "/chart"), {
+    cache: "no-store",
+    signal: options.signal,
+  });
+  return readOptionalJson<ExecutionChartResponse>(response, NO_PUBLISHED_RESULT);
 }

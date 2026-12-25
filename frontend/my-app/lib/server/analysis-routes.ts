@@ -88,6 +88,8 @@ export const ANALYSIS_RUN_ROUTES: readonly AnalysisRunRoute[] = [
   // What a run executed (Phase 9.14.1).
   { method: "GET", segments: ["execution"], kind: "json" },
   { method: "GET", segments: ["execution", "preview"], kind: "json" },
+  // The chart under the result table (P22).
+  { method: "GET", segments: ["execution", "chart"], kind: "json" },
 
   // Workbook patch lifecycle (Phase 9.11–9.12). These answer 503 until the
   // deployment sets ANALYSIS_WORKBOOK_PATCHES_READY, but the transport is the

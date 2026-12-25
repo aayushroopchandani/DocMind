@@ -40,7 +40,9 @@ class ExecutorCapabilities(BaseModel):
     external_network: Literal[False] = False
     workbook_patches: bool = True
     spreadsheet_formulas: bool = True
-    charts: Literal[False] = False
+    # Bar and line charts under the result table. The planner only chooses one, in
+    # the plan's `chart` field. There is no chart step: see `PlanChart`.
+    charts: Literal[True] = True
     images: Literal[False] = False
     machine_learning: Literal[False] = False
     # Planning can produce native v2 recipes from 9.1/9.2, but the engine that

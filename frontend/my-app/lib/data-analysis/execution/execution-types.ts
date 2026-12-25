@@ -137,6 +137,53 @@ export interface ExecutionPreviewResponse {
   preview: ResultPreview;
 }
 
+/** One color of a chart: a number column, or one value of the column that splits it. */
+export interface ChartSeries {
+  /** The label of a column, or a value from the table. */
+  name: string | number | boolean | null;
+  /** A value has the data type of its column, so it's written like the table. */
+  data_type: PlanDataType | null;
+}
+
+/** One place along the bottom of a line chart, or one group of bars. */
+export interface ChartPoint {
+  /** The label, as the table has it. `null` is an empty cell. */
+  x: string | number | boolean | null;
+  /** Where a line chart puts it: 0, 1, 2 for months, or the real distance in days. */
+  at: number;
+  /** One number for each color. `null` is a gap, never a 0. */
+  values: Array<number | null>;
+}
+
+/**
+ * The chart under the result table (P22).
+ *
+ * The backend has checked it and taken every number from the full result, so the page
+ * calculates nothing. `notes` say what the chart leaves out, such as "The 20 highest
+ * of 45."
+ */
+export interface ResultChart {
+  type: "bar" | "line";
+  title: string;
+  x_label: string;
+  x_type: PlanDataType;
+  value_type: PlanDataType;
+  value_unit: string | null;
+  series: ChartSeries[];
+  points: ChartPoint[];
+  notes: string[];
+}
+
+export interface ExecutionChartResponse {
+  execution_id: string;
+  /** The result that the chart was drawn from, so it can be tied to its table. */
+  content_hash: string | null;
+  /** `null` if this answer has no chart. */
+  chart: ResultChart | null;
+  /** Why not, if the user should hear it: "Pie charts aren't available yet." */
+  reason: string | null;
+}
+
 /** Statuses from which no further execution work will happen. */
 const TERMINAL_EXECUTION_STATUSES: ReadonlySet<ExecutionStatus> = new Set([
   "succeeded",

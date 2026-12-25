@@ -68,7 +68,7 @@ const NUMERIC_TYPES: ReadonlySet<PlanDataType> = new Set<PlanDataType>([
 ]);
 
 /** Shown for a value that is absent, rather than an empty-looking cell. */
-const EMPTY = "—";
+export const EMPTY = "—";
 
 function alignmentFor(dataType: PlanDataType | null): PreviewAlignment {
   return dataType !== null && NUMERIC_TYPES.has(dataType) ? "end" : "start";
@@ -81,8 +81,11 @@ function numberStyleFor(dataType: PlanDataType | null): NumberStyle {
   return "decimal";
 }
 
-/** A value as text, or null for one that is absent. The sentence uses it too. */
-function formatValue(
+/**
+ * A value as text, or null for one that is absent. The sentence and the chart use it
+ * too, so that a number reads the same wherever it is shown.
+ */
+export function formatValue(
   value: string | number | boolean | null | undefined,
   dataType: PlanDataType | null,
 ): string | null {

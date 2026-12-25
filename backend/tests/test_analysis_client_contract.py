@@ -44,6 +44,11 @@ MIRRORED_TYPES = (
     (EXECUTION_TYPES, "PlanColumn", "PlanColumn"),
     (EXECUTION_TYPES, "ExecutionResponse", "ExecutionResponse"),
     (EXECUTION_TYPES, "ExecutionPreviewResponse", "ExecutionPreviewResponse"),
+    # The chart under the result table (P22).
+    (EXECUTION_TYPES, "ExecutionChartResponse", "ExecutionChartResponse"),
+    (EXECUTION_TYPES, "ResultChart", "ResultChart"),
+    (EXECUTION_TYPES, "ChartSeries", "ChartSeries"),
+    (EXECUTION_TYPES, "ChartPoint", "ChartPoint"),
 )
 
 _FIELD = re.compile(r"^ {2}([a-z_][a-z0-9_]*)\??:", re.MULTILINE)

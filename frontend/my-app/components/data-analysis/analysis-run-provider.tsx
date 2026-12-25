@@ -32,6 +32,7 @@ import type {
 import { TERMINAL_RUN_STATUSES } from "@/lib/data-analysis/analysis-types";
 import {
   getRunExecution,
+  getRunExecutionChart,
   getRunExecutionPreview,
 } from "@/lib/data-analysis/execution/execution-api";
 import {
@@ -40,6 +41,7 @@ import {
   type ExecutionProgress,
 } from "@/lib/data-analysis/execution/execution-events";
 import type {
+  ExecutionChartResponse,
   ExecutionPreviewResponse,
   ExecutionView,
 } from "@/lib/data-analysis/execution/execution-types";
@@ -61,6 +63,8 @@ interface AnalysisRunsValue {
   execution: ExecutionView | null;
   /** The bounded sample, fetched once a result is published. */
   executionPreview: ExecutionPreviewResponse | null;
+  /** The chart under the sample, or why there is none. Fetched once the run is done. */
+  executionChart: ExecutionChartResponse | null;
   events: AnalysisRunEvent[];
   history: AnalysisRun[];
   submitting: boolean;
@@ -106,6 +110,22 @@ export function useAnalysisRuns(): AnalysisRunsValue {
   return value;
 }
 
+/**
+ * Read the chart under a result. Whatever goes wrong with it, the table stays: the
+ * answer then only has no chart.
+ */
+async function loadChart(
+  runId: string,
+  signal: AbortSignal,
+): Promise<ExecutionChartResponse | null> {
+  try {
+    return await getRunExecutionChart(runId, { signal });
+  } catch (error) {
+    if (!signal.aborted) console.warn("Analysis chart could not be read", error);
+    return null;
+  }
+}
+
 async function sha256(buffer: ArrayBuffer): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", buffer);
   return [...new Uint8Array(digest)].map((value) => value.toString(16).padStart(2, "0")).join("");
@@ -122,6 +142,8 @@ export function AnalysisRunProvider({ children }: { children: ReactNode }) {
   const [execution, setExecution] = useState<ExecutionView | null>(null);
   const [executionPreview, setExecutionPreview] =
     useState<ExecutionPreviewResponse | null>(null);
+  const [executionChart, setExecutionChart] =
+    useState<ExecutionChartResponse | null>(null);
   const [history, setHistory] = useState<AnalysisRun[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [historyLoading, setHistoryLoading] = useState(false);
@@ -195,6 +217,7 @@ export function AnalysisRunProvider({ children }: { children: ReactNode }) {
       }
       if (!response || !response.execution.has_result) {
         setExecutionPreview(null);
+        setExecutionChart(null);
         return;
       }
       const preview = await getRunExecutionPreview(runId, {
@@ -202,6 +225,13 @@ export function AnalysisRunProvider({ children }: { children: ReactNode }) {
       });
       if (controller.signal.aborted) return;
       setExecutionPreview(preview);
+      // The chart needs the run's notes, such as the one about mixed currencies, and
+      // they are only complete once the run is done. A result can be there earlier.
+      if (response.run.status !== "succeeded") {
+        setExecutionChart(null);
+        return;
+      }
+      setExecutionChart(await loadChart(runId, controller.signal));
     } catch (error) {
       if (controller.signal.aborted) return;
       // A result the browser cannot read is worth saying once, but it must not
@@ -303,6 +333,7 @@ export function AnalysisRunProvider({ children }: { children: ReactNode }) {
     setExecutionProgress(IDLE_EXECUTION_PROGRESS);
     setExecution(null);
     setExecutionPreview(null);
+    setExecutionChart(null);
     if (run.current_plan_id) void loadPlan(run.run_id);
     // A finished run has its execution on disk rather than on the stream, so
     // opening one from history reads it directly instead of waiting for events
@@ -517,6 +548,7 @@ export function AnalysisRunProvider({ children }: { children: ReactNode }) {
     executionProgress,
     execution,
     executionPreview,
+    executionChart,
     events,
     history,
     submitting,
@@ -532,7 +564,7 @@ export function AnalysisRunProvider({ children }: { children: ReactNode }) {
     refreshHistory,
   }), [
     activePlan, activeRun, applyControl, decide, events, execution,
-    executionPreview, executionProgress, history, historyLoading,
+    executionChart, executionPreview, executionProgress, history, historyLoading,
     openRun, refreshHistory, resumeAsNew, submit, submitting,
   ]);
 

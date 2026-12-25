@@ -104,12 +104,12 @@ def build_preview(
         "truncated": frame.height > head.height,
         "columns": keys,
         "rows": [
-            {key: _present(row[key]) for key in keys}
+            {key: shown_value(row[key]) for key in keys}
             for row in head.iter_rows(named=True)
         ],
         "sentence": [
             {
-                "value": value if data_type is None else _present(value),
+                "value": value if data_type is None else shown_value(value),
                 "data_type": data_type,
             }
             for value, data_type in sentence
@@ -117,7 +117,9 @@ def build_preview(
     }
 
 
-def _present(value: Any) -> Any:
+def shown_value(value: Any) -> Any:
+    """Return a value of the result as the page gets it. A chart uses this as well."""
+
     if value is None:
         return None
     if isinstance(value, (datetime, date)):
@@ -138,4 +140,5 @@ __all__ = [
     "MAX_PREVIEW_ROWS",
     "MAX_PREVIEW_TEXT",
     "build_preview",
+    "shown_value",
 ]

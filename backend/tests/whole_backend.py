@@ -464,6 +464,8 @@ def _answer(page: Any, question: Question, workbook: str) -> dict[str, Any]:
         "plan": plan,
         "execution": page.get(f"{address}/execution").json().get("execution"),
         "result": page.get(f"{address}/execution/preview").json(),
+        # The page asks for the chart on its own, after the table.
+        "chart": page.get(f"{address}/execution/chart").json(),
     }
 
 

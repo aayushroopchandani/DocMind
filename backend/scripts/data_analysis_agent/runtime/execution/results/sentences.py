@@ -324,6 +324,12 @@ def _label(column: PlanColumn) -> str:
     )
 
 
+def column_name(column: PlanColumn) -> str:
+    """Return a column's name for other texts about the result, such as a chart's."""
+
+    return _label(column)
+
+
 def _first_word(label: str) -> str:
     return label.partition(" ")[0].rstrip(".").lower()
 
@@ -398,4 +404,4 @@ def _finish(phrase: _Phrase) -> tuple[Part, ...]:
     return tuple(parts)
 
 
-__all__ = ["Part", "write_sentence"]
+__all__ = ["Part", "column_name", "write_sentence"]

@@ -39,7 +39,8 @@ LEGACY_PLAN_VERSION = "1.0"
 # planning/type_system.py (currency and percentage never match a plain number).
 # 2.4.0 says when the data can't answer, that an empty table is an answer, and what
 # counts once: a total instead of its rows, copies of a row, a fixed amount per group.
-PLANNER_PROMPT_VERSION = "2.7.0"
+# 2.8.0 lets the planner choose a bar or a line chart for the result (P22).
+PLANNER_PROMPT_VERSION = "2.8.0"
 # 2.1.0 unifies the literal/compatibility rules onto planning/type_system.py and
 # adds the Phase 9.1.3 selective early-approval reasons.
 PLAN_VALIDATOR_VERSION = "2.1.0"
@@ -998,6 +999,53 @@ class ExpectedArtifact(BaseModel):
     )
 
 
+class PlanChart(BaseModel):
+    """The chart that the planner would draw under the result table.
+
+    It is only a wish. Nothing here is checked, so that a mistake in it never costs the
+    answer: `execution/results/charts.py` checks it against the finished result, and
+    takes every number from there. P22 in docs/known-problems.md says why it isn't a
+    step.
+    """
+
+    # "bar" or "line". Or a type that can't be drawn yet, such as "pie", so that the
+    # user can be told.
+    type: str = Field(min_length=1, max_length=40)
+    # Columns of the result, by key or by label.
+    x: str | None = Field(default=None, max_length=240)
+    y: tuple[str, ...] = Field(default=(), max_length=12)
+    # A column that splits the rows into several lines or groups of bars.
+    series: str | None = Field(default=None, max_length=240)
+
+    model_config = ConfigDict(extra="ignore", frozen=True, str_strip_whitespace=True)
+
+    @classmethod
+    def from_reply(cls, value: object) -> PlanChart | None:
+        """Read what the planner wrote, or return nothing if it can't be read."""
+
+        if isinstance(value, cls):
+            return value
+        if not isinstance(value, Mapping):
+            return None
+
+        def name(item: object) -> str | None:
+            text = " ".join(item.split()) if isinstance(item, str) else ""
+            return text if 0 < len(text) <= 240 else None
+
+        y = value.get("y")
+        try:
+            return cls(
+                type=str(value.get("type") or "").strip()[:40],
+                x=name(value.get("x")),
+                y=tuple(
+                    filter(None, map(name, y if isinstance(y, (list, tuple)) else [y]))
+                )[:12],
+                series=name(value.get("series")),
+            )
+        except ValueError:
+            return None
+
+
 class PlanProposal(BaseModel):
     """Untrusted structured LLM output; identities are injected server-side."""
 
@@ -1009,12 +1057,19 @@ class PlanProposal(BaseModel):
         default=(),
         max_length=32,
     )
+    # A plan from before P22 has none.
+    chart: PlanChart | None = None
 
     model_config = ConfigDict(
         extra="forbid",
         frozen=True,
         str_strip_whitespace=True,
     )
+
+    @field_validator("chart", mode="before")
+    @classmethod
+    def keep_what_can_be_read(cls, value: object) -> PlanChart | None:
+        return PlanChart.from_reply(value)
 
 
 class AnalysisPlanDraft(PlanProposal):
@@ -1483,6 +1538,8 @@ def _canonical_plan_content_hash(
     # `intent` and `assumptions` are the user-facing narrative. They are omitted
     # here so an identical recipe stays cache- and approval-identical no matter
     # how the planner phrased it; the approval record binds the prose separately.
+    # `chart` is omitted as well: it changes what is drawn, never what is calculated.
+    # And a plan from before P22 keeps the hash that it was saved with.
     payload = {
         "plan_version": draft.plan_version,
         "capability_profile": draft.capability_profile,
@@ -1633,6 +1690,7 @@ __all__ = [
     "PlanApprovalStatus",
     "PlanRejectionReason",
     "PlanAssertion",
+    "PlanChart",
     "PlanColumn",
     "PlanDataType",
     "PlanDatasetProvenance",
