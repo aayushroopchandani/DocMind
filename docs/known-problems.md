@@ -79,6 +79,11 @@ Work from top to bottom. Tick a box when the problem is fixed and has a test.
 
 - [ ] [P30. PDFs without an outline can't be summarised](#p30-pdfs-without-an-outline-cant-be-summarised)
 
+**Later: the AI model** (once steps 3 and 4 are done)
+
+- [ ] [P40. Which AI model to use](#p40-which-ai-model-to-use)
+- [ ] [P41. Every question pays for the same text](#p41-every-question-pays-for-the-same-text)
+
 After that: Excel and PDF in one question, then Edit mode and the rest of
 [remaining.md](../remaining.md).
 
@@ -639,6 +644,10 @@ That takes:
 3. a chart card under the result table, with bar and line first
 4. real chart colors in [`globals.css:77`](../frontend/my-app/app/globals.css#L77).
    All five are shades of grey now, so lines in one chart are hard to tell apart.
+5. the chart step offered to the AI. In [`planner.py`](../backend/scripts/data_analysis_agent/runtime/planning/planner.py#L173), take
+   `VisualizationStep` off the hidden steps and "charts" off the list of things the
+   agent can't do ([line 35](../backend/scripts/data_analysis_agent/runtime/planning/planner.py#L35)). Also change the rule that says to return
+   only a table when the question asks for a chart ([line 87](../backend/scripts/data_analysis_agent/runtime/planning/planner.py#L87)).
 
 **Why Recharts** (compared on 25 December 2026): shadcn's chart component is built
 on it and comes in the style this page uses (`base-nova`), with tooltips and dark
@@ -655,6 +664,24 @@ seem to be part of its paid Pro version.
    just for those.
 5. Clusters, confusion matrix and correlation matrix. The design needs Python for
    these, and the agent can't run Python yet.
+
+**When to draw a chart:** a chart is one step in the AI's plan, after the numbers are
+worked out. The AI picks only the chart type and the columns, and the code draws the
+chart from the finished table. The question doesn't have to ask for one:
+
+| Question | Chart |
+|---|---|
+| "Show monthly sales as a line chart" | line, as asked |
+| "How did sales change each month?" | line, the AI's choice |
+| "Compare sales by region" | bar, the AI's choice |
+| "What are the total sales?" | none, it's one number |
+| "Show all orders from North" | none, it's a list |
+| "Compare sales by region, no chart" | none, as asked |
+
+- The table always stays, with the chart under it.
+- The code skips a chart that makes no sense, such as one with a single point. The
+  table still shows.
+- Test all six questions with real Gemini.
 
 ### P23. The full result
 
@@ -769,6 +796,59 @@ differently. Pin the versions that work.
 
 ---
 
+## Later: the AI model
+
+Finish the app first. Steps 3 and 4 change what the agent tells the AI, so a model
+chosen now would have to be tested again anyway. The model is only a setting, so it can
+change at any time.
+
+**If an answer is wrong before then,** check whose mistake it is:
+
+- **The code's**, such as a number that is read or added up wrong: fix it right away. A
+  different model wouldn't help.
+- **The AI's**, such as a plan that answers a different question: add it to this list.
+
+| Question | What the AI did | Model | How often |
+| --- | --- | --- | --- |
+| What is the total price after the discount? | Listed the right price of each item, without the total | Gemini 3.5 Flash-Lite | 1 of 8 |
+
+### P40. Which AI model to use
+
+**Tested** on 25 December 2026 with 4 questions for each new model. The Gemini column
+comes from earlier tests.
+
+| | Gemini 3.5 Flash-Lite (now) | GPT-6 Luna | Claude Haiku 5.5 |
+| --- | --- | --- | --- |
+| Best selling item in each region | Right | Right | Wrong: the biggest single sale |
+| Total price after the discount | Right 7 of 8 times | Right, on the second try | Right |
+| Profit margin per region in percent | Right | Right | Right |
+| Monthly sales trend | Right | Right | Right, after pressing Approve |
+| AI time per question | about 4 s | about 19 s | about 15 s |
+| Cost of 1,000 questions | $6.40 | $2.90 | $3.50 |
+
+- **For now:** stay with Gemini. It's the fastest, and it got all 16 standard questions right.
+- **Try later:** GPT-6 Luna with less thinking, which should make it faster. Switch only if
+  it gets all 16 standard questions right. Prices and models change, so compare again first.
+- **Where:** `DATA_ANALYSIS_PLANNER_MODEL` ([`planner.py:236`](../backend/scripts/data_analysis_agent/runtime/planning/planner.py#L236))
+  and `DATA_ANALYSIS_REQUIREMENTS_MODEL` ([`extractor.py:87`](../backend/scripts/data_analysis_agent/analysis/services/requirements/extractor.py#L87))
+  change only the data agent. PDF chat keeps `MAIN_LLM_MODEL`.
+
+### P41. Every question pays for the same text
+
+**Read**, and measured without an AI call.
+
+- **What happens:** the big AI call sends about 12,000 tokens, and about 80% of them are the
+  same every time. Gemini charges 90% less for text it has just seen, but the agent never
+  gets that price.
+- **Why:** Gemini only recognises text at the start of a call, and at least 4,096 tokens of
+  it. The question comes before most of the fixed text.
+- **Where:** `propose` in [`planner.py:291`](../backend/scripts/data_analysis_agent/runtime/planning/planner.py#L291), and `repair` below it.
+- **Fix:** put `output_contract` before `planning_context`, then check with a few questions
+  that the answers stay right and the cost drops.
+- **Saves:** up to 40%, when questions come within a few minutes of each other.
+
+---
+
 ## Why the tests passed anyway
 
 The backend tests replaced exactly the parts that broke:
@@ -862,4 +942,7 @@ numbers matched a separate calculation. Questions 17 to 20 were buttons in the p
   European numbers, top lists and private values, and an imported file, a top list and
   Edit mode by clicking in the real page. With repeats, that took 245 small AI calls and
   cost about $0.81.
+- **Trying other models for [P40](#p40-which-ai-model-to-use):** 4 questions each for GPT-6
+  Luna and Claude Haiku 5.5, through the backend. That took 17 small AI calls and cost
+  about $0.03.
 - **Not checked:** the real database and file storage, and signed-in use.
