@@ -83,6 +83,7 @@ Work from top to bottom. Tick a box when the problem is fixed and has a test.
 
 - [ ] [P40. Which AI model to use](#p40-which-ai-model-to-use)
 - [ ] [P41. Every question pays for the same text](#p41-every-question-pays-for-the-same-text)
+- [ ] [P42. An "Explain this" button](#p42-an-explain-this-button)
 
 After that: Excel and PDF in one question, then Edit mode and the rest of
 [remaining.md](../remaining.md).
@@ -192,7 +193,7 @@ in P11, and one was still running when the test stopped.
 - **What changed:** Gemini is only offered steps that can run. The step is gone
   from [`capabilities.py:15`](../backend/scripts/data_analysis_agent/runtime/models/capabilities.py#L15)
   and hidden in [`planner.py:173`](../backend/scripts/data_analysis_agent/runtime/planning/planner.py#L173).
-  [P21](#p21-written-answers) brings it back.
+  [P21](#p21-written-answers) adds the sentences with normal code instead.
 
 ### Tests and results for P2 to P6
 
@@ -616,17 +617,24 @@ clear message. P35 to P38 turned up while fixing P32, and they are fixed as well
 ### P21. Written answers
 
 **Read.** Nothing in the code writes a sentence such as "South has the highest
-sales: 140". Build it from the finished result, so its numbers always match the
-table. Then turn `compose_response` back on:
+sales: 140".
 
-1. Let the engine run it ([`contracts.py:32`](../backend/scripts/data_analysis_agent/runtime/execution/contracts.py#L32)).
-2. Offer it again ([`capabilities.py:15`](../backend/scripts/data_analysis_agent/runtime/models/capabilities.py#L15)).
-3. In [`planner.py`](../backend/scripts/data_analysis_agent/runtime/planning/planner.py#L173), take
-   `ComposeResponseStep` off the hidden steps and "written answers" off the list of
-   things the agent can't do.
+**Fix:** normal code writes one short sentence from the finished result, and the page
+shows it above the table. No AI is needed. So the numbers always match the table, it
+costs nothing, and phone numbers and emails never go to an AI.
 
-If an AI writes the sentence, hide private values from it first. Since
-[P38](#p38-order-numbers-show-as-redacted), a result shows phone numbers and emails.
+- **Use the full result.** It's there when the preview is saved
+  ([`publication.py:207`](../backend/scripts/data_analysis_agent/runtime/execution/publication.py#L207)). The page only gets
+  the first 20 rows, so the highest value could be missing there.
+- **Reused results** need a sentence too, and old saved results without one must still open.
+- **Write it like the table:** the same column names, numbers, dates, % and currencies.
+- **Only say what the numbers show.** Never guess a reason. If no useful sentence is
+  possible, show none.
+- **`compose_response` stays off.** It would be an extra step after the table, and the
+  last step becomes the result ([`dag.py:97`](../backend/scripts/data_analysis_agent/runtime/execution/dag.py#L97)), so the
+  table would be lost. Longer answers written by an AI come later, in
+  [P42](#p42-an-explain-this-button). That AI must never see private values, which a
+  result shows since [P38](#p38-order-numbers-show-as-redacted).
 
 ### P22. Charts
 
@@ -846,6 +854,21 @@ comes from earlier tests.
 - **Fix:** put `output_contract` before `planning_context`, then check with a few questions
   that the answers stay right and the cost drops.
 - **Saves:** up to 40%, when questions come within a few minutes of each other.
+
+### P42. An "Explain this" button
+
+**Idea**, not a bug. It needs [P21](#p21-written-answers) first.
+
+P21 gives every answer one plain sentence. Some questions, such as "Summarise this
+sheet", deserve a few more. A button under the answer asks for them, so the extra AI call
+is only paid for when someone wants it (about $0.001 and 2 seconds).
+
+1. Normal code works out the facts from the full result, such as the highest value, the
+   lowest value and the change over time.
+2. The AI only puts those facts into a few sentences. Phone numbers, emails and other
+   private values are hidden from it first.
+3. Normal code checks that every number in the text matches the facts. If one doesn't, the
+   page keeps showing only the plain sentence.
 
 ---
 
