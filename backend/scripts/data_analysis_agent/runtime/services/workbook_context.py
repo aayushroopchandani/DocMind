@@ -325,6 +325,7 @@ class WorkbookContextService:
                     "worksheet_id": context.worksheet_id,
                     "range": context.snapshot_range,
                     "snapshot_hash": context.snapshot_hash,
+                    # Only tells when the copy was first saved. It is never compared.
                     "client_revision": context.client_revision,
                     **_source_artifact_metadata(active_artifact),
                 },
@@ -1025,12 +1026,17 @@ def _validate_uploaded_snapshot_metadata(
     version_metadata: dict[str, JsonValue],
     context: SpreadsheetContext,
 ) -> None:
+    """Check that the copy belongs to this sheet.
+
+    `client_revision` may differ: it also goes up when the page loads, and a copy of
+    the same content is used again. The question's own number goes into the plan.
+    """
+
     expected: dict[str, JsonValue] = {
         "workbook_id": context.workbook_id,
         "worksheet_id": context.worksheet_id,
         "range": context.snapshot_range,
         "snapshot_hash": context.snapshot_hash,
-        "client_revision": context.client_revision,
     }
     if any(version_metadata.get(key) != value for key, value in expected.items()):
         raise WorkbookContextError(

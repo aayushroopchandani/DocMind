@@ -618,9 +618,23 @@ class ArtifactRepositoryPolicyTests(unittest.IsolatedAsyncioTestCase):
 
         MongoArtifactRepository._assert_same_draft(version, draft)
 
+    def test_replay_accepts_another_change_counter(self) -> None:
+        """P43: copies that were saved with an old counter have to work too."""
+
+        version = self._version(
+            metadata={"worksheet_id": "sheet-1", "client_revision": 7}
+        )
+
+        for counter in ({"client_revision": 21}, {}):
+            with self.subTest(counter):
+                MongoArtifactRepository._assert_same_draft(
+                    version,
+                    self._draft(metadata={"worksheet_id": "sheet-1", **counter}),
+                )
+
     def test_replay_rejects_changed_metadata(self) -> None:
-        version = self._version(metadata={"client_revision": 7})
-        draft = self._draft(metadata={"client_revision": 8})
+        version = self._version(metadata={"worksheet_id": "sheet-1"})
+        draft = self._draft(metadata={"worksheet_id": "sheet-2"})
 
         with self.assertRaisesRegex(
             ArtifactStateConflictError,
@@ -886,12 +900,12 @@ class ArtifactVersionServiceTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_retry_rejects_changed_version_metadata(self) -> None:
         await self.service.create_version(
-            self.request(metadata={"client_revision": 7})
+            self.request(metadata={"worksheet_id": "sheet-1"})
         )
 
         with self.assertRaises(ArtifactStateConflictError):
             await self.service.create_version(
-                self.request(metadata={"client_revision": 8})
+                self.request(metadata={"worksheet_id": "sheet-2"})
             )
 
         self.assertEqual(self.store.upload_calls, 1)
@@ -1285,25 +1299,47 @@ class WorkbookContextArtifactPolicyTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(resolved.dataset_handle.row_count, 1)
 
-        mismatched = context.model_copy(
-            update={"worksheet_id": "sheet-2"}
-        )
-        with self.assertRaisesRegex(
-            WorkbookContextError,
-            "metadata does not match",
-        ):
-            await service.resolve(
-                user_id="user-1",
-                workspace_id="workspace-1",
-                context=mismatched,
-                active_artifact=ActiveArtifactContext(
-                    client_artifact_id="workbook-1",
-                    artifact_id="workbook-1",
-                    artifact_version_id=uploaded.version.version_id,
-                    artifact_type="spreadsheet",
-                    name="Revenue workbook",
+        for field, value in {
+            "workbook_id": "workbook-2",
+            "worksheet_id": "sheet-2",
+            "snapshot_range": "Sheet1!A2:B3",
+            "snapshot_hash": "c" * 64,
+        }.items():
+            with (
+                self.subTest(field),
+                self.assertRaisesRegex(
+                    WorkbookContextError,
+                    "metadata does not match",
                 ),
-            )
+            ):
+                await service.resolve(
+                    user_id="user-1",
+                    workspace_id="workspace-1",
+                    context=context.model_copy(update={field: value}),
+                    active_artifact=ActiveArtifactContext(
+                        client_artifact_id="workbook-1",
+                        artifact_id="workbook-1",
+                        artifact_version_id=uploaded.version.version_id,
+                        artifact_type="spreadsheet",
+                        name="Revenue workbook",
+                    ),
+                )
+
+        # P43: the counter also goes up when the page loads the same sheet again.
+        after_a_reload = await service.resolve(
+            user_id="user-1",
+            workspace_id="workspace-1",
+            context=context.model_copy(update={"client_revision": 21}),
+            active_artifact=None,
+        )
+        self.assertEqual(
+            after_a_reload.workbook_artifact_version_id,
+            uploaded.version.version_id,
+        )
+        self.assertEqual(
+            after_a_reload.dataset_handle.locator.workbook_revision,
+            21,
+        )
 
     async def test_preuploaded_snapshot_enforces_its_own_cell_limit(self) -> None:
         repository = InMemoryArtifactRepository()

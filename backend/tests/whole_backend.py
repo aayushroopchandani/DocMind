@@ -162,6 +162,12 @@ class Question:
     date_columns: Sequence[str] = ()
     # Questions with the same name are about the same workbook, and are asked in turn.
     workbook: str | None = None
+    worksheet_id: str = "sheet-1"
+    worksheet_name: str = "Sheet1"
+    # The page counts every change in the workbook. Loading it counts as well.
+    client_revision: int = 1
+    # The page uploads a big sheet before it asks the question.
+    upload_first: bool = False
     # Press the Approve button if the plan has to wait for it.
     approve: bool = False
 
@@ -180,6 +186,9 @@ def ask_the_backend(
         tempfile.TemporaryDirectory() as folder,
         ScriptedModels(reply) as models,
     ):
+        # A file, because a big sheet doesn't fit in a setting.
+        questions_file = Path(folder, "questions.json")
+        questions_file.write_text(json.dumps([asdict(q) for q in questions.values()]))
         try:
             answers = run_apart(
                 _answer_questions,
@@ -191,9 +200,9 @@ def ask_the_backend(
                 CLOUDINARY_CLOUD_NAME="test-only",
                 CLOUDINARY_API_KEY="test-only",
                 CLOUDINARY_API_SECRET="test-only",
-                QDRANT_PATH=folder,
+                QDRANT_PATH=str(Path(folder, "qdrant")),
                 ANALYSIS_WORKER_POLL_SECONDS="0.1",
-                **{_QUESTIONS: json.dumps([asdict(q) for q in questions.values()])},
+                **{_QUESTIONS: str(questions_file)},
                 **settings,
             )
         finally:
@@ -204,6 +213,8 @@ def ask_the_backend(
 def rows_of(answer: dict[str, Any]) -> list[list[Any]]:
     """Return the rows of the finished table, or fail with what happened instead."""
 
+    if "refused" in answer:
+        raise AssertionError(f"the question was refused: {answer['refused']}")
     run = answer["run"]
     if (run["status"], run["errors_summary"]) != ("succeeded", []):
         raise AssertionError(
@@ -294,8 +305,12 @@ def snapshot_from_the_page(question: Question) -> WorkbookRangeSnapshot:
     )
 
 
-def _request_from_the_page(question: Question, workbook: str) -> dict[str, Any]:
-    snapshot = snapshot_from_the_page(question)
+def _request_from_the_page(
+    question: Question,
+    workbook: str,
+    snapshot: WorkbookRangeSnapshot,
+    uploaded_version: str | None,
+) -> dict[str, Any]:
     return {
         "request_version": "1",
         "workspace_id": "workspace-1",
@@ -310,15 +325,17 @@ def _request_from_the_page(question: Question, workbook: str) -> dict[str, Any]:
         "spreadsheet_context": {
             "workbook_id": workbook,
             "workbook_name": "Sales 2025",
-            "client_revision": 1,
-            "worksheet_id": "sheet-1",
-            "worksheet_name": "Sheet1",
+            "client_revision": question.client_revision,
+            "worksheet_id": question.worksheet_id,
+            "worksheet_name": question.worksheet_name,
             "selected_range": None,
             "used_range": snapshot.range_a1,
             "snapshot_range": snapshot.range_a1,
             "snapshot_hash": canonical_snapshot_hash(snapshot),
-            "snapshot": snapshot.model_dump(mode="json"),
-            "snapshot_artifact_version_id": None,
+            "snapshot": (
+                None if uploaded_version else snapshot.model_dump(mode="json")
+            ),
+            "snapshot_artifact_version_id": uploaded_version,
             "locale": "en-US",
             "timezone": "UTC",
             "captured_at": datetime.now(timezone.utc).isoformat(),
@@ -346,7 +363,8 @@ def _answer_questions() -> None:
     for module in (bootstrap, datasets):
         module.CloudinaryArtifactBlobStore = lambda _config: files
 
-    questions = [Question(**item) for item in json.loads(os.environ[_QUESTIONS])]
+    questions_file = Path(os.environ[_QUESTIONS])
+    questions = [Question(**item) for item in json.loads(questions_file.read_text())]
     headers = {"x-user-id": "user-1", "x-internal-secret": _INTERNAL_SECRET}
     by_workbook: defaultdict[str, list[int]] = defaultdict(list)
     for number, question in enumerate(questions):
@@ -367,25 +385,74 @@ def _answer_questions() -> None:
     print(json.dumps([answers[number] for number in range(len(questions))]))
 
 
+def _upload_from_the_page(
+    page: Any,
+    question: Question,
+    workbook: str,
+    snapshot: WorkbookRangeSnapshot,
+) -> Any:
+    """Do what `uploadWorkbookSnapshot` in the page's analysis-api.ts does."""
+
+    snapshot_hash = canonical_snapshot_hash(snapshot)
+    return page.post(
+        "/analysis/artifacts",
+        headers={"idempotency-key": f"snapshot-{snapshot_hash}"},
+        data={
+            "workspace_id": "workspace-1",
+            "artifact_id": workbook,
+            "artifact_type": "spreadsheet",
+            "artifact_name": "Sales 2025",
+            "workbook_id": workbook,
+            "worksheet_id": question.worksheet_id,
+            "snapshot_range": snapshot.range_a1,
+            "snapshot_hash": snapshot_hash,
+            "client_revision": str(question.client_revision),
+        },
+        files={
+            "file": (
+                "workbook-range.json",
+                snapshot.model_dump_json(),
+                "application/json",
+            )
+        },
+    )
+
+
 def _answer(page: Any, question: Question, workbook: str) -> dict[str, Any]:
+    snapshot = snapshot_from_the_page(question)
+    uploaded_version = None
+    if question.upload_first:
+        uploaded = _upload_from_the_page(page, question, workbook, snapshot)
+        if uploaded.is_error:
+            return {"refused": f"{uploaded.status_code}, {uploaded.json()['detail']}"}
+        uploaded_version = uploaded.json()["version_id"]
     created = page.post(
         "/analysis/runs",
-        json=_request_from_the_page(question, workbook),
+        json=_request_from_the_page(question, workbook, snapshot, uploaded_version),
         headers={"idempotency-key": str(uuid4())},
     )
-    created.raise_for_status()
+    if created.is_error:
+        return {"refused": f"{created.status_code}, {created.json()['detail']}"}
     address = f"/analysis/runs/{created.json()['run']['run_id']}"
     run = _wait_for(page, address)
+    plan = page.get(f"{address}/plan").json().get("plan")
     if question.approve and run["outcome"] == "plan_ready":
-        plan = page.get(f"{address}/plan").json()["plan"]
         decision = {
             "approval_type": "plan",
             "plan_id": plan["plan_id"],
             "plan_revision": plan["revision"],
             "plan_hash": plan["plan_hash"],
             "input_signature": plan["input_signature"],
-            # None, because this plan doesn't write in the sheet.
-            "workbook_guards": [],
+            # Only a plan that writes in the sheet needs the sheet's version.
+            "workbook_guards": [
+                {
+                    "workbook_id": workbook,
+                    "worksheet_id": question.worksheet_id,
+                    "workbook_revision": question.client_revision,
+                    "snapshot_hash": canonical_snapshot_hash(snapshot),
+                }
+                for _ in plan["write_intents"][:1]
+            ],
             "decision_id": str(uuid4()),
         }
         page.post(f"{address}/approve", json=decision).raise_for_status()
@@ -394,6 +461,7 @@ def _answer(page: Any, question: Question, workbook: str) -> dict[str, Any]:
         page.post(f"{address}/approve", json=decision).raise_for_status()
     return {
         "run": run,
+        "plan": plan,
         "execution": page.get(f"{address}/execution").json().get("execution"),
         "result": page.get(f"{address}/execution/preview").json(),
     }

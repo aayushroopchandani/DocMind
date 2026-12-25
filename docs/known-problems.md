@@ -4,7 +4,7 @@ Checked on 23 December 2026 at commit `5ac7153`, first with a scripted AI and
 then with real Gemini models. [remaining.md](../remaining.md) is mostly about
 Edit mode and covers none of these problems.
 
-**In short:** P1 to P21 are fixed, and so are P31 to P38. With real Gemini, the agent
+**In short:** P1 to P21 are fixed, and so are P31 to P38 and P43. With real Gemini, the agent
 got all 16 [data questions](#the-20-test-questions) right, nine times in a row. Sales
 land in the right month, "5 million" is 5000000, and a top 3 has 3 rows. A Total row, an
 empty row or a word such as `pending` no longer spoils an answer. If the agent has to
@@ -12,8 +12,8 @@ guess or leaves something out, the panel says so. A short sentence above the tab
 what it shows.
 
 **Still missing:** charts come in [step 3](#step-3-not-built-yet), and PDFs in
-[step 4](#step-4-pdfs). One bug is open as well: after a reload, a question about the same
-sheet is refused ([P43](#p43-the-same-sheet-is-refused-after-a-reload)).
+[step 4](#step-4-pdfs). One problem is open as well: the notes that Gemini writes on a plan
+card can be wrong ([P44](#p44-geminis-notes-on-the-plan-card-can-be-wrong)).
 
 Each problem is marked **Tested** (seen happening) or **Read** (found in the
 code, not run).
@@ -57,7 +57,8 @@ Work from top to bottom. Tick a box when the problem is fixed and has a test.
 - [x] [P36. European numbers in a CSV file](#p36-european-numbers-in-a-csv-file)
 - [x] [P37. "Top 3" shows every row](#p37-top-3-shows-every-row)
 - [x] [P38. Order numbers show as "[redacted]"](#p38-order-numbers-show-as-redacted)
-- [ ] [P43. The same sheet is refused after a reload](#p43-the-same-sheet-is-refused-after-a-reload)
+- [x] [P43. A second question about the same sheet is refused](#p43-a-second-question-about-the-same-sheet-is-refused)
+- [ ] [P44. Gemini's notes on the plan card can be wrong](#p44-geminis-notes-on-the-plan-card-can-be-wrong)
 
 **Step 3: not built yet**
 
@@ -610,26 +611,84 @@ P7, P8 and P31, which stopped some of these, are fixed now.
   [`test_data_analysis_phase9_application.py`](../backend/tests/test_data_analysis_phase9_application.py)
   and `WholeAnswerPathTests` in [`test_data_analysis_answer_path.py`](../backend/tests/test_data_analysis_answer_path.py).
 
-### P43. The same sheet is refused after a reload
+### P43. A second question about the same sheet is refused
 
-**Tested** on 25 December 2026, in the real page and with a scripted AI. It turned up while
+**Fixed** on 25 December 2026, and checked by clicking in the real page. It turned up while
 fixing P21, but it's older than that.
 
-- **What happens:** ask a question about a sheet, reload the page and ask another one. The
-  backend refuses it with "version_id is already reserved for different content or
-  provenance", and the message disappears after a few seconds. The same happens after
-  changing a cell and changing it back.
-- **Why:** a saved copy of the sheet gets its id from its content
-  ([`workbook_context.py:298`](../backend/scripts/data_analysis_agent/runtime/services/workbook_context.py#L298)). But the page
-  also counts every change, and the backend compares that counter too
-  ([`artifacts.py:987`](../backend/scripts/data_analysis_agent/runtime/repositories/artifacts.py#L987)). After the reload,
-  the same sheet had counter 21 instead of 7.
-- **Until it's fixed:** change something in the sheet, and the question works.
-- **Fix:** don't compare the counter if the content is the same. A big sheet is uploaded
-  separately and checks the counter as well ([`workbook_context.py:1033`](../backend/scripts/data_analysis_agent/runtime/services/workbook_context.py#L1033)),
-  so test both.
+- **What happened:** a question about a sheet got its answer. Every later question about
+  the same cells was refused with "version_id is already reserved for different content or
+  provenance", in a small message that disappeared after a few seconds. Only a changed cell
+  helped. It happened after:
+  - a reload of the page
+  - a cell that was changed and changed back
+  - anything that leaves the cells as they are: a bold cell, a wider column, a new name for
+    the sheet, or a change on another sheet of the workbook.
+- **Why:** with every question, the backend saves a copy of the sheet. The copy's id comes
+  from the cells ([`workbook_context.py:298`](../backend/scripts/data_analysis_agent/runtime/services/workbook_context.py#L298)),
+  so the same cells get the same id. The page also counts every change in the workbook, and
+  loading the workbook counts too: a reload took the counter from 14 to 21. The backend
+  compared this counter as well, so the same sheet looked like other content under its id.
+- **What changed:** the counter is left out of both comparisons. One is made when a copy is
+  saved again ([`artifacts.py:29`](../backend/scripts/data_analysis_agent/runtime/repositories/artifacts.py#L29)). The other is
+  for a big sheet, which the page uploads on its own before the question
+  ([`workbook_context.py:1024`](../backend/scripts/data_analysis_agent/runtime/services/workbook_context.py#L1024)). The same
+  cells use their saved copy again.
+  - **Copies from before the fix** work as they are. Nothing in the database has to change.
+  - **Edit mode** still gets the current counter in its plan. With the write step switched
+    on, the Approve click was refused after a cell was made bold, and accepted when nothing
+    had changed.
+  - **A real difference** is still refused, such as another worksheet under the same id.
+- **Checked in the real page** with made-up sales, a throwaway database and a scripted AI:
+  first on the old code, then on the fixed code with the copies that the old code had
+  saved. Every table matched a separate calculation.
 
-**Step 2 is done**, except for P43. All [20 questions](#the-20-test-questions) give a correct
+| Case | Old code | Fixed code |
+|---|---|---|
+| The page is reloaded | Refused | North 130, as before |
+| A cell is changed from 100 to 900 | North 930 | North 930 |
+| The cell is changed back | Refused | North 130 again |
+| A cell is made bold | Refused | North 130 |
+| A column is made wider | Refused | North 130 |
+| A cell on another sheet is changed | Refused | North 130 |
+| Edit mode | Refused | North 130, and the plan has the current counter |
+| A sheet with 9,000 rows is reloaded | Refused | North 707,701, as before |
+| A second sheet with the same cells | Refused | Refused |
+
+- **Checked with real Gemini:** one question, "Which region has the highest total sales?",
+  about the sheet with 9,000 rows, after a reload and with a copy from before the fix. The
+  answer was "North has the highest total sales: 707,701.", which is right.
+- **Good to know:**
+  - After a reload, the same question is calculated again instead of reused, because a
+    calculation remembers the counter of its question.
+  - A second sheet with exactly the same cells, such as a copy of a sheet, is still
+    refused. To the backend it is another worksheet under the same id. Changing a cell in
+    it helps.
+  - Once Edit mode can change the sheet: a reload raises the counter like any change, so a
+    plan from before a reload has to be asked for again.
+- **Tests:** [`test_data_analysis_same_sheet.py`](../backend/tests/test_data_analysis_same_sheet.py)
+  and [`test_data_analysis_artifact_storage.py`](../backend/tests/test_data_analysis_artifact_storage.py).
+
+### P44. Gemini's notes on the plan card can be wrong
+
+**Tested** with real Gemini by the project owner, and the code was read on 25 December
+2026. Not fixed yet.
+
+- **What happens:** with its plan, Gemini writes notes about what it took for granted. The
+  plan card shows them under "Assumptions", word for word, and nothing checks them.
+  - **A note can be wrong.** For "Which region has the highest total sales?", a note said
+    "Sales with missing regions are excluded from the regional grouping." The plan didn't
+    do that: orders without a region were compared as a group of their own.
+  - **A note can show internal names:** "The region column is c_0003 and the sales column
+    is c_0005."
+- **Where:** `plan.assumptions` in [`proposed-action-card.tsx:99`](../frontend/my-app/components/data-analysis/analyst/proposed-action-card.tsx#L99).
+  The backend only counts the notes: with more than two, a plan has to wait for approval
+  ([`validation.py:1105`](../backend/scripts/data_analysis_agent/runtime/planning/validation.py#L1105)).
+- **Ideas for a fix**, not decided: write the notes with normal code from the plan's steps,
+  as [P21](#p21-written-answers) does for the sentence. Or at least show column names
+  instead of `c_0003`.
+
+**Step 2 is done**, except for P44. All [20 questions](#the-20-test-questions) give a correct
 answer or a clear message. P35 to P38 turned up while fixing P32, and they are fixed as well.
 
 ---
@@ -927,6 +986,7 @@ The backend tests replaced exactly the parts that broke:
 | P4 | A plan that only filters rows, so nothing was sorted. |
 | P5 | Real numbers, not the text that the cleaning step writes. |
 | P6 | Nothing compared the steps offered to the AI with the steps that can run. |
+| P43 | A page that always sent the same counter, 1. A test question can set it now. |
 
 The tests for P2 to P6 use the real parts instead.
 
@@ -1015,4 +1075,7 @@ numbers matched a separate calculation. Questions 17 to 20 were buttons in the p
 - **Trying other models for [P40](#p40-which-ai-model-to-use):** 4 questions each for GPT-6
   Luna and Claude Haiku 5.5, through the backend. That took 17 small AI calls and cost
   about $0.03.
+- **After fixing P43:** every case by clicking in the real page with a scripted AI, on the
+  old code and on the fixed code, and one question with real Gemini. That took 2 small AI
+  calls and cost about $0.01.
 - **Not checked:** the real database and file storage, and signed-in use.

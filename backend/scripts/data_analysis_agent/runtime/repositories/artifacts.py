@@ -24,6 +24,11 @@ except ImportError:  # pragma: no cover
     ReturnDocument = None  # type: ignore[assignment]
 
 
+# The page counts every change in the workbook, and loading it counts as well. So the
+# same content can come back with another number. A copy keeps its first one.
+_NOT_PART_OF_THE_CONTENT = frozenset({"client_revision"})
+
+
 class ArtifactRepositoryError(RuntimeError):
     """Artifact metadata could not be read or persisted."""
 
@@ -1019,7 +1024,11 @@ def _canonical_metadata(
 
     try:
         return json.dumps(
-            dict(metadata or {}),
+            {
+                key: value
+                for key, value in (metadata or {}).items()
+                if key not in _NOT_PART_OF_THE_CONTENT
+            },
             ensure_ascii=False,
             sort_keys=True,
             separators=(",", ":"),
